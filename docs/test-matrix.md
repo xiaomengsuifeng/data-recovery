@@ -1,6 +1,6 @@
 # 自动测试与覆盖矩阵
 
-本文对应 0.3.0rc2。测试按“支持功能、异常输入、资源边界、取消续接、来源与输出保护、界面和交付”组织。用例通过、代码覆盖率、独立原件匹配率是三个不同指标；不能互相替代，也不代表所有可能输入和硬件状态都已穷尽。
+本文对应 0.3.0rc2 及其后续源码优化，既有便携包尚未包含 2026-10-04 的更新。测试按“支持功能、异常输入、资源边界、取消续接、来源与输出保护、界面和交付”组织。用例通过、代码覆盖率、独立原件匹配率是三个不同指标；不能互相替代，也不代表所有可能输入和硬件状态都已穷尽。
 
 ## 一条命令运行软件回归
 
@@ -36,6 +36,10 @@ New-Item -ItemType Directory -Force .\artifacts
 | NTFS/exFAT 元数据 | 删除文件与目录、空文件、中文和长路径、重复记录、候选/目录预算、未知名称、受控提取 | `test_core.py`、`test_exfat.py`、`test_recycle_bin.py` |
 | 回收站与旧日志 | `$I/$R` 关联、索引缺失/损坏、日志页和记录验证、历史记录复用、已分配簇排除、缺口片段、伪造候选拒绝 | `test_recycle_bin.py`、`test_ntfs_log.py` |
 | PNG | 签名跨块、CRC、块顺序/尺寸、截断、已分配空间拒绝、读取与候选预算、内容变化、预览导出复核 | `test_carving.py` |
+| 分配位图优化 | 全部单字节位图与尾簇、跨块范围、均匀/稀疏/混合位图、逐位参照、填充和截断、取消 | `test_bitmap.py` |
+| 扫描结果发布 | JSON 写入中断、fsync/发布失败后续扫、保留已有结果、最终进度写失败仍能重开 | `test_scan_publication.py` |
+| 导出路径冲突 | 文件与目录同名、两种顺序、大小写、多层路径、生成后缀碰撞、路径规划取消 | `test_recovery_paths.py` |
+| 大列表与会话状态 | 显示/排序/筛选一致性、数值排序、增量选择汇总、隐藏已选项、清空/重置、无效索引、损坏会话保留状态、空预览 | `test_candidate_model.py`、`test_desktop_ui.py` |
 | JPEG | 基线/渐进标记、量化和 Huffman 表、采样/尺寸、扫描头、熵数据、重启标记、逐前缀截断、512 次固定种子变异 | `test_jpeg.py`、`test_jpeg_boundaries.py` |
 | JPEG 碎片 | 顺序多段及邻近两段、有效尾部歧义拒绝、越界/重叠描述、分配变化、摘要变化、候选/签名/读取预算 | `test_jpeg.py`、`test_jpeg_boundaries.py` |
 | 只读采集 | 文件/卷/整盘身份、扇区和块大小、超时/短读/坏扇区、先正常区再细分重试、零填充、短写循环、满盘、取消、断点和重复续采 | `test_acquisition.py`、`test_acquisition_boundaries.py`、`test_runtime_boundaries.py` |
@@ -66,7 +70,7 @@ New-Item -ItemType Directory -Force .\artifacts
 .\.venv\Scripts\python.exe -B tools/run_extended_acceptance.py --image D:\fixtures\after-direct-delete.img --offset 128 --output artifacts/extended-new --tsk-bin D:\Tools\tsk\bin
 ```
 
-缩放支持 `1 / 1.25 / 1.5 / 2`，偏移应替换为样本实际值。原生窗口工具检查控件可达、文本/图片预览、结果和原路径、重开会话、取消。其 UAC 取消检查使用故障注入，报告明确区分实际安全桌面操作。`run_extended_acceptance.py` 的碎片是人为散放在空闲区，不能代表 Windows 已验证所有碎片布局。
+缩放支持 `1 / 1.25 / 1.5 / 2`，偏移应替换为样本实际值。当前工具将指定比例固定为测试进程的实际像素比，不与系统缩放相乘；实际 DPR 断言继续保留。原生窗口工具检查控件可达、文本/图片预览、结果和原路径、重开会话、取消。其 UAC 取消检查使用故障注入，报告明确区分实际安全桌面操作。`run_extended_acceptance.py` 的碎片是人为散放在空闲区，不能代表 Windows 已验证所有碎片布局。
 
 便携包用自己的 `runtime/python.exe` 执行 `check_package.py` 和 `validation/` 中相同的原生工具；后者必须追加 `--installed-runtime`，并核对报告内实际导入模块位于包目录。开发环境另运行 `tools/audit_windows_pe.py` 检查 PE 依赖。ZIP 的目录项、字节、摘要与已验收解压目录逐项比较，最终报告保存到包外。
 
@@ -76,4 +80,4 @@ GitHub Actions 配置 Linux/Windows × Python 3.11/3.13 的矩阵，并上传每
 
 真实故障盘的超时、掉电/物理拔盘、SSD TRIM 后残留、不同控制器和存储拓扑、真实 UAC 安全桌面取消、跨显示器 DPI 动态切换无法由当前文件样本证明。专用物理介质验收按用户安排暂缓。不支持的文件系统、加密解密和任意格式碎片恢复仍以[桌面说明](desktop-guide.md)的范围为准。
 
-代码遗漏行/分支、以上环境缺口和无法完整恢复的样本分别保留在覆盖报告、本文和阶段验证报告中。测试全绿不表示这些缺口已消失。[本轮实际结果](milestones/12-automated-coverage.md)
+代码遗漏行/分支、以上环境缺口和无法完整恢复的样本分别保留在覆盖报告、本文和阶段验证报告中。测试全绿不表示这些缺口已消失。[当前源码结果与性能基准](milestones/13-project-optimization.md) · [此前 rc2 便携包验收](milestones/12-automated-coverage.md)

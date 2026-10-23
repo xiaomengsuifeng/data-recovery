@@ -5,6 +5,7 @@ import os
 import re
 import tempfile
 import uuid
+from bisect import bisect_left
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import quote
@@ -227,7 +228,7 @@ def _continue_scan(directory, state, backend):
                     "No EFS/BitLocker decryption, overwritten-byte recovery, or TRIM reversal is provided."]}
             if identity.get("kind") == "windows_volume":
                 report["limitations"].append("Live volume identity is checked, but the OS may change its contents during recovery.")
-            write_json(directory / "session.json", report)
+            atomic_json(directory / "session.json", report, exclusive=True)
             state["status"] = "completed"
             if path:
                 atomic_json(path, state)
@@ -345,10 +346,32 @@ def recover(session: Path, destination: Path, *, backend: Tsk,
                   if c["id"] in selected or (not selected and c["kind"] == "file")]
     directory = new_directory(destination)
     results = []
-    saved_names = set()
     status = "completed"
     source_error = None
-    for candidate in candidates:
+    paths, sorted_paths = [], []
+    try:
+        for candidate in candidates:
+            checkpoint()
+            relative = Path("files") / safe_relative_path(candidate["original_path"] or candidate["observed_path"])
+            paths.append(relative)
+            sorted_paths.append(relative.as_posix().casefold())
+        sorted_paths.sort()
+        checkpoint()
+    except KeyboardInterrupt:
+        status = "cancelled"
+        paths.clear()  # A partial plan must never start exporting files.
+        sorted_paths.clear()
+
+    def needs_directory(name):
+        # Deleted history can use the same path for a file and a directory.
+        # A sorted prefix lookup reserves every required ancestor without
+        # storing a separate string for every level of every candidate path.
+        prefix = name + "/"
+        index = bisect_left(sorted_paths, prefix)
+        return index < len(sorted_paths) and sorted_paths[index].startswith(prefix)
+
+    saved_names = set()
+    for candidate, relative in zip(candidates, paths):
         try:
             checkpoint()
         except KeyboardInterrupt:
@@ -381,18 +404,18 @@ def recover(session: Path, destination: Path, *, backend: Tsk,
             result["status"] = "failed"
             result["warnings"].append("目标磁盘可用空间不足，未开始写入此文件。")
             continue
-        relative = Path("files") / safe_relative_path(
-            candidate["original_path"] or candidate["observed_path"])
         fragment = candidate.get("recovery_method") == "ntfs_log" and candidate["content_status"] == "fragment"
         if fragment:
             relative = relative.with_name(relative.stem + f".fragment-{candidate['ntfs_log']['file_offset']:08x}" + relative.suffix)
         original_relative = relative
         collision = 0
-        while relative.as_posix().casefold() in saved_names:
+        name = relative.as_posix().casefold()
+        while name in saved_names or needs_directory(name):
             collision += 1
             suffix = "__" + candidate["id"] + (f"_{collision}" if collision > 1 else "")
             relative = original_relative.with_name(original_relative.stem + suffix + original_relative.suffix)
-        saved_names.add(relative.as_posix().casefold())
+            name = relative.as_posix().casefold()
+        saved_names.add(name)
         target = directory / relative
         try:
             progress("export", len(results) - 1, len(candidates), candidate["original_path"] or candidate["observed_path"])

@@ -82,29 +82,43 @@ def allocation_bitmap(image: Path, offset: int, sector_size: int, volume: Geomet
 
 def free_runs(bitmap: bytes, volume: Geometry):
     """Yield physical byte ranges; never join across an allocated cluster."""
+    required = (volume.cluster_count + 7) // 8
+    if len(bitmap) < required:
+        raise RecoveryError("Truncated allocation bitmap.")
     start = None
-    for byte_index, value in enumerate(bitmap):
-        if byte_index % 4096 == 0:
-            checkpoint()
-        first = byte_index * 8
-        count = min(8, volume.cluster_count - first)
-        if value == 0:
+    # Most healthy volumes contain long runs of all-free or all-used clusters.
+    # Check bounded byte blocks in C before falling back to individual bits.
+    for base in range(0, required, 512):
+        checkpoint()
+        block = bitmap[base:min(base + 512, required)]
+        if block.count(0) == len(block):
             if start is None:
-                start = first
+                start = base * 8
             continue
-        if value == 255:
+        if block.count(255) == len(block):
             if start is not None:
-                yield volume.start + start * volume.cluster_size, volume.start + first * volume.cluster_size
+                yield volume.start + start * volume.cluster_size, volume.start + base * 8 * volume.cluster_size
                 start = None
             continue
-        for bit in range(count):
-            cluster = first + bit
-            if value & (1 << bit):
+        for index, value in enumerate(block, base):
+            first = index * 8
+            if value == 0:
+                if start is None:
+                    start = first
+                continue
+            if value == 255:
                 if start is not None:
-                    yield volume.start + start * volume.cluster_size, volume.start + cluster * volume.cluster_size
+                    yield volume.start + start * volume.cluster_size, volume.start + first * volume.cluster_size
                     start = None
-            elif start is None:
-                start = cluster
+                continue
+            for bit in range(min(8, volume.cluster_count - first)):
+                cluster = first + bit
+                if value & (1 << bit):
+                    if start is not None:
+                        yield volume.start + start * volume.cluster_size, volume.start + cluster * volume.cluster_size
+                        start = None
+                elif start is None:
+                    start = cluster
     if start is not None:
         yield volume.start + start * volume.cluster_size, volume.end
 
@@ -113,10 +127,20 @@ def _unallocated(bitmap: bytes, volume: Geometry, start: int, end: int) -> bool:
     if not volume.start <= start < end <= volume.end:
         return False
     first, last = (start - volume.start) // volume.cluster_size, (end - 1 - volume.start) // volume.cluster_size
-    for cluster in range(first, last + 1):
-        if cluster % 4096 == 0:
-            checkpoint()
-        if bitmap[cluster // 8] & (1 << (cluster % 8)):
+    first_byte, last_byte = first // 8, last // 8
+    if last_byte >= len(bitmap):
+        return False
+    checkpoint()
+    first_mask = (255 << (first % 8)) & 255
+    last_mask = (1 << (last % 8 + 1)) - 1
+    if first_byte == last_byte:
+        return not bitmap[first_byte] & first_mask & last_mask
+    if bitmap[first_byte] & first_mask or bitmap[last_byte] & last_mask:
+        return False
+    for base in range(first_byte + 1, last_byte, 512):
+        checkpoint()
+        block = bitmap[base:min(base + 512, last_byte)]
+        if block.count(0) != len(block):
             return False
     return True
 

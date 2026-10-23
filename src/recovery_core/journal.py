@@ -14,7 +14,8 @@ from .common import RecoveryError
 _stage = ContextVar("scan_stage", default=None)
 
 
-def atomic_json(path: Path, value: dict):
+def atomic_json(path: Path, value: dict, *, exclusive: bool = False):
+    """Publish complete JSON; exclusive results must never replace another file."""
     data = (json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     if len(data) > 64 * 1024 * 1024:
         raise RecoveryError("Progress file exceeds the 64 MiB limit.")
@@ -27,7 +28,16 @@ def atomic_json(path: Path, value: dict):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        if exclusive:
+            # Windows rename refuses existing destinations, including on FAT
+            # and exFAT where hard links are unavailable. POSIX rename replaces
+            # files, so publish with an exclusive hard link on those systems.
+            if os.name == "nt":
+                os.rename(temporary, path)
+            else:
+                os.link(temporary, path)
+        else:
+            os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

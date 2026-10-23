@@ -28,6 +28,10 @@ def main():
     parser.add_argument('--installed-runtime', action='store_true')
     args = parser.parse_args()
     os.environ['QT_QPA_PLATFORM'] = 'windows'
+    # QT_SCALE_FACTOR multiplies the native DPI. Isolate this test process
+    # from the monitor setting so --scale specifies the actual tested DPR.
+    # https://doc.qt.io/qt-6/highdpi.html#testing
+    os.environ['QT_ENABLE_HIGHDPI_SCALING'] = '0'
     os.environ['QT_SCALE_FACTOR'] = str(args.scale)
     from PySide6.QtWidgets import QApplication, QScrollArea
     import recovery_core
@@ -145,6 +149,7 @@ def main():
         write_json(output / 'desktop-acceptance.json', {
             'schema_version': 1, 'status': 'passed', 'scope': 'native_image_and_simulated_errors',
             'qt_platform': app.platformName(), 'scale': args.scale, 'device_pixel_ratio': window.devicePixelRatioF(),
+            'scale_mode': 'fixed_test_process_dpr',
             'available_size': [available.width(), available.height()],
             'frame_size': [window.frameGeometry().width(), window.frameGeometry().height()],
             'core_module': recovery_core.__file__, 'desktop_module': recovery_desktop.__file__,

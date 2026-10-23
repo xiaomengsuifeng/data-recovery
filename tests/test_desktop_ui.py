@@ -67,6 +67,72 @@ class DesktopUITests(unittest.TestCase):
         self.window.clear_selection()
         self.assertFalse(self.window.recover_button.isEnabled())
 
+    def test_invalid_report_preserves_current_session_and_controls(self):
+        self.window.search.setText('report')
+        self.window.kind.setCurrentText('文档')
+        self.window.select_visible()
+        self.window.table.setCurrentIndex(self.window.proxy.index(0, 1))
+        session, report = self.window.session, self.window.report
+        items, checked = list(self.window.model.items), set(self.window.model.checked)
+        checked_size = self.window.model.checked_size
+        current_id, page = self.window.current_item()['id'], self.window.pages.currentIndex()
+        labels = (self.window.source_summary.text(), self.window.selected_label.text(),
+                  self.window.preview_name.text(), self.window.preview_info.text())
+        from recovery_core.common import RecoveryError
+        invalid_reports = [None, [], dict(self.report, candidates=None), dict(self.report, status='scanning'),
+                           {key: value for key, value in self.report.items() if key != 'source'}]
+        invalid_reports += [dict(self.report, source=source) for source in
+                            (None, [], {}, {'path': None}, {'path': 12}, {'path': ''}, {'mount': 'X:'},
+                             {'path': 'source.img', 'mount': []})]
+        for number, invalid in enumerate(invalid_reports):
+            with self.subTest(invalid_case=number):
+                with self.assertRaises(RecoveryError):
+                    self.window.load_report(self.root / 'invalid', invalid)
+                self.assertEqual(self.window.session, session)
+                self.assertIs(self.window.report, report)
+                self.assertEqual(self.window.model.items, items)
+                self.assertEqual(self.window.model.checked, checked)
+                self.assertEqual(self.window.model.checked_size, checked_size)
+                self.assertEqual(self.window.current_item()['id'], current_id)
+                self.assertEqual(self.window.pages.currentIndex(), page)
+                self.assertEqual(self.window.search.text(), 'report')
+                self.assertEqual(self.window.kind.currentText(), '文档')
+                self.assertEqual((self.window.source_summary.text(), self.window.selected_label.text(),
+                                  self.window.preview_name.text(), self.window.preview_info.text()), labels)
+
+    def test_empty_results_reset_preview_details(self):
+        self.window.table.setCurrentIndex(self.window.proxy.index(0, 1))
+        self.assertEqual(self.window.preview_name.text(), 'report.txt')
+        self.window.search.setText('not-present')
+        self.assertIsNone(self.window.current_item())
+        self.assertEqual(self.window.preview_name.text(), '文件预览')
+        self.assertEqual(self.window.preview_info.text(), '选中一个文件，再点击预览。')
+        self.window.search.clear()
+        self.window.table.setCurrentIndex(self.window.proxy.index(0, 1))
+        self.window.load_report(self.root / 'empty', dict(self.report, candidates=[]))
+        self.assertIsNone(self.window.current_item())
+        self.assertEqual(self.window.preview_name.text(), '文件预览')
+        self.assertEqual(self.window.preview_info.text(), '选中一个文件，再点击预览。')
+
+    def test_selection_summary_tracks_filtered_and_hidden_items(self):
+        template = self.report['candidates'][0]
+        items = [dict(template, id=f'{number:024x}', original_path=name, size=size)
+                 for number, (name, size) in enumerate([('/a.txt', 2), ('/b.JPG', 4), ('/c.txt', 8)])]
+        self.window.load_report(self.root / 'multiple', dict(self.report, candidates=items))
+        self.window.kind.setCurrentText('文档')
+        self.window.select_visible()
+        self.assertEqual(self.window.model.checked_size, 10)
+        self.assertIn('已选择 2 个 · 10 B', self.window.selected_label.text())
+        self.window.kind.setCurrentText('图片')
+        self.assertEqual(self.window.model.checked_size, 10)
+        self.window.select_visible()
+        self.assertIn('已选择 3 个 · 14 B', self.window.selected_label.text())
+        self.window.proxy.setData(self.window.proxy.index(0, 0), Qt.CheckState.Unchecked, Qt.ItemDataRole.CheckStateRole)
+        self.assertIn('已选择 2 个 · 10 B', self.window.selected_label.text())
+        self.window.clear_selection()
+        self.assertIn('已选择 0 个 · 0 B', self.window.selected_label.text())
+        self.assertFalse(self.window.recover_button.isEnabled())
+
     def test_preview_and_export_end_to_end(self):
         self.window.table.setCurrentIndex(self.window.proxy.index(0,1))
         self.window.request_preview()

@@ -578,16 +578,26 @@ class RecoveryWindow(QMainWindow):
         self.run_task("正在开始查找…", operation, loaded)
 
     def load_report(self, session, report):
+        if not isinstance(report, dict):
+            raise RecoveryError("扫描记录格式无效。")
         _validate_candidates(report.get("candidates"))
         if report.get("status") != "scanned":
             raise RecoveryError("扫描记录尚未完成。")
-        self.session, self.report = Path(session), report
+        source = report.get("source")
+        if (not isinstance(source, dict) or not isinstance(source.get("path"), str) or not source["path"]
+                or (source.get("mount") is not None and not isinstance(source["mount"], str))):
+            raise RecoveryError("扫描记录缺少有效的来源信息。")
+        source_text = source.get("mount") or source["path"]
+        session = Path(session)
+        # Prepare cached rows before replacing the current session or filters.
+        self.model.reset(report["candidates"])
+        self.session, self.report = session, report
         self.search.clear()
         self.kind.setCurrentIndex(0)
-        self.model.reset(report["candidates"])
-        self.source_summary.setText(f"来源：{report['source'].get('mount') or report['source']['path']}\n找到的是候选文件。预览和保存后可进一步检查内容。")
+        self.source_summary.setText(f"来源：{source_text}\n找到的是候选文件。预览和保存后可进一步检查内容。")
         self.pages.setCurrentIndex(1)
         self.filter_changed()
+        self.current_changed()
 
     def open_session(self):
         path, _ = QFileDialog.getOpenFileName(self, "打开扫描记录", self.workspace.text(), "扫描记录 (session.json)")
@@ -665,25 +675,16 @@ class RecoveryWindow(QMainWindow):
         if not hasattr(self, "model"):
             return
         count = len(self.model.checked)
-        size = sum(c["size"] for c in self.model.items if c["id"] in self.model.checked)
+        size = self.model.checked_size
         self.selected_label.setText(f"显示 {self.proxy.rowCount():,} 个 · 已选择 {count:,} 个 · {format_size(size)}")
         self.recover_button.setEnabled(bool(count) and not self.worker)
 
     def select_visible(self):
-        self.model.blockSignals(True)
-        for row in range(self.proxy.rowCount()):
-            index = self.proxy.mapToSource(self.proxy.index(row, 0))
-            self.model.setData(index, Qt.CheckState.Checked, Qt.ItemDataRole.CheckStateRole)
-        self.model.blockSignals(False)
-        if self.model.items:
-            self.model.dataChanged.emit(self.model.index(0, 0), self.model.index(len(self.model.items) - 1, 0))
-        self.update_selection()
+        self.model.set_checked_rows(self.proxy.mapToSource(self.proxy.index(row, 0)).row()
+                                    for row in range(self.proxy.rowCount()))
 
     def clear_selection(self):
-        self.model.checked.clear()
-        if self.model.items:
-            self.model.dataChanged.emit(self.model.index(0, 0), self.model.index(len(self.model.items) - 1, 0))
-        self.update_selection()
+        self.model.clear_checked()
 
     def current_item(self):
         index = self.table.currentIndex()
@@ -700,6 +701,9 @@ class RecoveryWindow(QMainWindow):
         if item:
             self.preview_name.setText(filename(item))
             self.preview_info.setText(format_size(item["size"]) + "\n" + (item.get("original_path") or "原名称与目录暂未确认"))
+        else:
+            self.preview_name.setText("文件预览")
+            self.preview_info.setText("选中一个文件，再点击预览。")
 
     def request_preview(self, *_):
         item = self.current_item()
