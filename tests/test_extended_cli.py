@@ -12,6 +12,32 @@ from recovery_core.windows import check_disk, disk_identity
 
 
 class ExtendedCliTests(unittest.TestCase):
+    def test_office_scan_flag_is_opt_in_and_preserves_other_options(self):
+        backend = object()
+        report = {"status": "scanned", "candidate_count": 0, "warnings": []}
+        for extra, enabled in (([], False), (["--deep-office"], True),
+                               (["--deep-office", "--reassemble-jpeg"], True)):
+            with self.subTest(extra=extra), patch("recovery_core.cli.Tsk", return_value=backend), \
+                    patch("recovery_core.cli.scan", return_value=report) as scan, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                code = main(["scan", "source.img", "--output", "session", *extra])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(output.getvalue())["candidate_count"], 0)
+            self.assertEqual(scan.call_args.args, (Path("source.img"), Path("session")))
+            self.assertIs(scan.call_args.kwargs["backend"], backend)
+            self.assertIs(scan.call_args.kwargs["deep_office"], enabled)
+            self.assertIs(scan.call_args.kwargs["deep_jpeg"], "--reassemble-jpeg" in extra)
+            self.assertIs(scan.call_args.kwargs["reassemble_jpeg"], "--reassemble-jpeg" in extra)
+
+    def test_office_scan_budget_error_is_not_reported_as_success(self):
+        with patch("recovery_core.cli.Tsk", return_value=object()), \
+                patch("recovery_core.cli.scan", side_effect=RecoveryError("Office validation budget exceeded")), \
+                contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as error:
+            code = main(["scan", "source.img", "--output", "session", "--deep-office"])
+        self.assertEqual(code, 2)
+        self.assertFalse(output.getvalue())
+        self.assertIn("budget exceeded", error.getvalue())
+
     def test_acquire_and_resume_do_not_require_tsk(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

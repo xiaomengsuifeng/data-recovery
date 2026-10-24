@@ -95,6 +95,7 @@ def build(cache: Path, output: Path) -> Path:
     shutil.copy2(ROOT/'tools/live_volume_validation.py',output/'validation/live_volume_validation.py')
     shutil.copy2(ROOT/'tools/run_desktop_acceptance.py',output/'validation/run_desktop_acceptance.py')
     shutil.copy2(ROOT/'tools/run_extended_acceptance.py',output/'validation/run_extended_acceptance.py')
+    shutil.copy2(ROOT/'tools/run_office_acceptance.py',output/'validation/run_office_acceptance.py')
     (output/'validation/windows-testing.md').write_text(
         '# Windows 验证工具\n\n[完整使用方法、样本范围和验收说明](../docs/windows-testing.md)\n',
         encoding='utf-8')

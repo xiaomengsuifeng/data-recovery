@@ -33,6 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     scan_parser.add_argument("--deep-log", action="store_true", help="从旧 NTFS 日志恢复复用记录的数据；缺口标为片段，仅部分日志格式")
     scan_parser.add_argument("--deep-jpeg", action="store_true", help="查找未分配空间中的 JPEG")
     scan_parser.add_argument("--reassemble-jpeg", action="store_true", help="尝试有界的 JPEG 碎片重组，结果需要逐张核对")
+    scan_parser.add_argument("--deep-office", action="store_true", help="查找未分配空间中的连续 DOCX/XLSX；原名与目录未知，不支持加密或碎片文档")
     resume_parser = commands.add_parser("resume-scan", help="核对源镜像并继续中断的扫描")
     resume_parser.add_argument("session", type=Path)
     acquire_parser = commands.add_parser("acquire", help="只读采集镜像，记录坏区并保存续采进度")
@@ -91,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
                 report = scan(args.image, args.output, backend=backend, offset=args.offset,
                               sector_size=args.sector_size, max_candidates=args.max_candidates,
                               deep_png=args.deep_png, deep_log=args.deep_log,
-                              deep_jpeg=args.deep_jpeg or args.reassemble_jpeg, reassemble_jpeg=args.reassemble_jpeg)
+                              deep_jpeg=args.deep_jpeg or args.reassemble_jpeg, reassemble_jpeg=args.reassemble_jpeg,
+                              deep_office=args.deep_office)
                 result = {"status": report["status"], "candidate_count": report["candidate_count"],
                           "session": str((args.output / "session.json").absolute()),
                           "warnings": report["warnings"]}

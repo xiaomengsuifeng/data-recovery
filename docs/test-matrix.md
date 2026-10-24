@@ -1,6 +1,8 @@
 # 自动测试与覆盖矩阵
 
-本文对应 0.3.0rc2 及其后续源码优化，既有便携包尚未包含 2026-10-04、2026-10-23 的更新。测试按“支持功能、异常输入、资源边界、取消续接、来源与输出保护、界面和交付”组织。用例通过、代码覆盖率、独立原件匹配率是三个不同指标；不能互相替代，也不代表所有可能输入和硬件状态都已穷尽。
+本文对应 0.3.0rc2 及其后续源码更新。2026-10-24 的 optimized 重打包及其[验收证据](milestones/17-optimized-portable-package.md)保持冻结；随后新增的 [Office 内容扫描](milestones/18-office-content-recovery.md)纳入新的 [office 便携包](milestones/19-office-portable-package.md)。测试按“支持功能、异常输入、资源边界、取消续接、来源与输出保护、界面和交付”组织。用例通过、代码覆盖率、独立原件匹配率是三个不同指标；不能互相替代，也不代表所有可能输入和硬件状态都已穷尽。
+
+本轮源码最终回归为 470 项、468 通过、2 项符号链接权限跳过、0 失败/错误，行覆盖 91.19%、分支覆盖 83.55%；NTFS/exFAT 连续 Office 注入实验各 2/2 内容匹配。具体环境、首次失败、修复和范围限制统一记录在 [Office 验收说明](milestones/18-office-content-recovery.md)。
 
 ## 一条命令运行软件回归
 
@@ -36,6 +38,8 @@ New-Item -ItemType Directory -Force .\artifacts
 | NTFS/exFAT 元数据 | 删除文件与目录、空文件、中文和长路径、重复记录、候选/目录预算、未知名称、受控提取 | `test_core.py`、`test_exfat.py`、`test_recycle_bin.py` |
 | 回收站与旧日志 | `$I/$R` 关联、索引缺失/损坏、日志页和记录验证、历史记录复用、已分配簇排除、缺口片段、伪造候选拒绝 | `test_recycle_bin.py`、`test_ntfs_log.py` |
 | PNG | 签名跨块、CRC、块顺序/尺寸、截断、已分配空间拒绝、读取与候选预算、内容变化、预览导出复核 | `test_carving.py` |
+| DOCX/XLSX 内容扫描 | ZIP/OPC 与 XML 校验、CRC/解压限制、伪造和截断归档、跨块签名、已分配区拒绝、候选预算、取消续扫、旧断点兼容、预览导出与短写 | `test_ooxml.py`、`test_office.py` |
+| Office CLI/界面 | 默认关闭、选项传递、设备模式清除、忙碌/失败/取消状态、控件可达、文档分类及未知名称提示 | `test_extended_cli.py`、`test_office_ui.py` |
 | 分配位图优化 | 全部单字节位图与尾簇、跨块范围、均匀/稀疏/混合位图、逐位参照、填充和截断、取消 | `test_bitmap.py` |
 | 扫描结果发布 | JSON 写入中断、fsync/发布失败后续扫、保留已有结果、最终进度写失败仍能重开 | `test_scan_publication.py` |
 | 导出路径冲突 | 文件与目录同名、两种顺序、大小写、多层路径、生成后缀碰撞、路径规划取消 | `test_recovery_paths.py` |

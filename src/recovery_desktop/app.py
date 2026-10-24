@@ -223,6 +223,9 @@ class RecoveryWindow(QMainWindow):
         self.deep_jpeg.toggled.connect(lambda checked: self.reassemble_jpeg.setEnabled(checked and not self.worker))
         self.deep_jpeg.toggled.connect(lambda checked: self.reassemble_jpeg.setChecked(False) if not checked else None)
         c.addWidget(self.reassemble_jpeg)
+        self.deep_office = QCheckBox("深度查找 DOCX / XLSX 文档（仅镜像）")
+        self.deep_office.setToolTip("查找未分配空间中的连续、未加密 DOCX/XLSX，最大 64 MiB；原名和目录未知。校验 ZIP 结构与 CRC，保存后仍需核对内容。")
+        c.addWidget(self.deep_office)
         self.deep_log = QCheckBox("查找旧日志中的文件（实验功能，仅镜像）")
         self.deep_log.setToolTip("利用旧 NTFS 文件记录查找数据。仅支持部分日志格式；片段单独标记，历史名称和内容仍需核对。")
         c.addWidget(self.deep_log)
@@ -453,6 +456,7 @@ class RecoveryWindow(QMainWindow):
         self.deep_png.setEnabled(not busy and self.mode.currentIndex() == 0)
         self.deep_log.setEnabled(not busy and self.mode.currentIndex() == 0)
         self.deep_jpeg.setEnabled(not busy and self.mode.currentIndex() == 0)
+        self.deep_office.setEnabled(not busy and self.mode.currentIndex() == 0)
         self.reassemble_jpeg.setEnabled(not busy and self.mode.currentIndex() == 0 and self.deep_jpeg.isChecked())
         self.scan_button.setEnabled(not busy and self.mode.currentIndex() != 2)
         if not busy:
@@ -469,7 +473,7 @@ class RecoveryWindow(QMainWindow):
 
     def on_progress(self, event):
         names = {"hash": "正在校验文件数据", "source": "正在核对来源", "scan": "正在查找删除记录",
-                 "carving": "正在深度查找 PNG", "jpeg": "正在深度查找 JPEG",
+                 "carving": "正在深度查找 PNG", "jpeg": "正在深度查找 JPEG", "office": "正在深度查找 DOCX / XLSX",
                  "acquisition": "正在只读采集镜像", "acquisition_verify": "正在核对采集进度",
                  "directories": "正在查找已删除目录", "recycle": "正在关联回收站记录", "export": "正在保存文件"}
         text = names.get(event["phase"], "正在处理")
@@ -505,9 +509,11 @@ class RecoveryWindow(QMainWindow):
             self.deep_png.setChecked(False)
             self.deep_log.setChecked(False)
             self.deep_jpeg.setChecked(False)
+            self.deep_office.setChecked(False)
         self.deep_png.setEnabled(not live)
         self.deep_log.setEnabled(not live)
         self.deep_jpeg.setEnabled(not live)
+        self.deep_office.setEnabled(not live)
         self.scan_button.setEnabled(self.mode.currentIndex() != 2)
         self.live_notice.setVisible(live)
         self.source_button.setText("刷新磁盘" if live else "选择镜像")
@@ -565,13 +571,14 @@ class RecoveryWindow(QMainWindow):
         deep_png = self.deep_png.isChecked()
         deep_log = self.deep_log.isChecked()
         deep_jpeg, reassemble = self.deep_jpeg.isChecked(), self.reassemble_jpeg.isChecked()
+        deep_office = self.deep_office.isChecked()
         if deep_log and choice.get("filesystem", "").lower() == "exfat":
             self.show_error("exFAT 没有 NTFS 旧日志，请关闭旧日志选项。")
             return
         def operation():
             return scan(source, destination, backend=self.backend(), offset=offset, sector_size=sector,
                         max_candidates=100000, deep_png=deep_png, deep_log=deep_log,
-                        deep_jpeg=deep_jpeg, reassemble_jpeg=reassemble)
+                        deep_jpeg=deep_jpeg, reassemble_jpeg=reassemble, deep_office=deep_office)
         def loaded(report):
             self.load_report(destination, report)
             self.task_label.setText("查找完成，请选择需要保存的文件。")

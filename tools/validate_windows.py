@@ -47,6 +47,101 @@ def run_unit_tests(report_path: Path) -> int:
     return 0 if summary["passed"] else 1
 
 
+class _WindowsDescendants:
+    """Keep process identities alive while taskkill requests asynchronous exit."""
+    def __init__(self, root_pid):
+        import ctypes
+        from ctypes import wintypes
+
+        class ProcessEntry(ctypes.Structure):
+            _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD),
+                        ("pid", wintypes.DWORD), ("heap", ctypes.c_size_t),
+                        ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                        ("parent", wintypes.DWORD), ("priority", wintypes.LONG),
+                        ("flags", wintypes.DWORD), ("name", wintypes.WCHAR * 260)]
+
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        for name, arguments, result in (
+                ("CreateToolhelp32Snapshot", [wintypes.DWORD, wintypes.DWORD], wintypes.HANDLE),
+                ("Process32FirstW", [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)], wintypes.BOOL),
+                ("Process32NextW", [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)], wintypes.BOOL),
+                ("OpenProcess", [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
+                ("GetProcessTimes", [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4, wintypes.BOOL),
+                ("WaitForSingleObject", [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD),
+                ("CloseHandle", [wintypes.HANDLE], wintypes.BOOL)):
+            function = getattr(self.kernel, name)
+            function.argtypes, function.restype = arguments, result
+        self.handles = []
+
+        def retain(pid):
+            # Query times as well as synchronize: an older orphan whose parent
+            # PID was reused must not be mistaken for this check's descendant.
+            handle = self.kernel.OpenProcess(0x100000 | 0x1000, False, pid)
+            if not handle:
+                error = ctypes.get_last_error()
+                if error == 87:  # The process exited before it could be opened.
+                    return None
+                raise ctypes.WinError(error)
+            self.handles.append((pid, handle))
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not self.kernel.GetProcessTimes(handle, *(ctypes.byref(value) for value in times)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+
+        try:
+            root_time = retain(root_pid)
+            if root_time is None:
+                return
+            snapshot = self.kernel.CreateToolhelp32Snapshot(2, 0)
+            if snapshot == ctypes.c_void_p(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                entry = ProcessEntry()
+                entry.size = ctypes.sizeof(entry)
+                more = self.kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+                parents = {}
+                while more:
+                    parents[entry.pid] = entry.parent
+                    more = self.kernel.Process32NextW(snapshot, ctypes.byref(entry))
+                if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+                    raise ctypes.WinError(ctypes.get_last_error())
+            finally:
+                self.kernel.CloseHandle(snapshot)
+            known = {root_pid: root_time}
+            pending = [root_pid]
+            while pending:
+                parent = pending.pop()
+                for pid, parent_pid in parents.items():
+                    if parent_pid != parent or pid in known:
+                        continue
+                    created = retain(pid)
+                    if created is not None and created >= known[parent]:
+                        known[pid] = created
+                        pending.append(pid)
+                    elif created is not None:
+                        _, handle = self.handles.pop()
+                        self.kernel.CloseHandle(handle)
+        except BaseException:
+            self.close()
+            raise
+
+    def wait(self, timeout):
+        import ctypes
+        deadline = time.monotonic() + timeout
+        for pid, handle in self.handles:
+            remaining = max(0, int((deadline - time.monotonic()) * 1000))
+            status = self.kernel.WaitForSingleObject(handle, remaining)
+            if status == 258:
+                raise TimeoutError(f"Process {pid} did not exit within the cleanup deadline")
+            if status != 0:
+                raise ctypes.WinError(ctypes.get_last_error())
+
+    def close(self):
+        for _, handle in self.handles:
+            self.kernel.CloseHandle(handle)
+        self.handles.clear()
+
+
 def run_step(name: str, command: list[str], output: Path, environment: dict,
              *, timeout: float = 120) -> dict:
     log_path = output / (name + ".log")
@@ -66,21 +161,38 @@ def run_step(name: str, command: list[str], output: Path, environment: dict,
                         # The Windows venv redirector and demo workers can own
                         # child processes. Kill this check's tree before its
                         # parent exits, so descendants cannot retain the log.
+                        descendants = None
+                        cleanup_errors = []
                         try:
                             if os.name == "nt":
+                                try:
+                                    descendants = _WindowsDescendants(child.pid)
+                                except OSError as exc:
+                                    cleanup_errors.append(f"Cannot retain check descendants: {exc}")
                                 taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/taskkill.exe"
                                 cleanup = subprocess.run(
                                     [str(taskkill), "/PID", str(child.pid), "/T", "/F"],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     timeout=15, check=False, creationflags=subprocess.CREATE_NO_WINDOW)
-                                if cleanup.returncode and child.poll() is None:
-                                    record["cleanup_error"] = f"taskkill exited with {cleanup.returncode}"
+                                if cleanup.returncode:
+                                    cleanup_errors.append(f"taskkill exited with {cleanup.returncode}")
                         except (OSError, subprocess.TimeoutExpired) as exc:
-                            record["cleanup_error"] = str(exc)
+                            cleanup_errors.append(str(exc))
                         finally:
-                            if child.poll() is None:
-                                child.kill()
-                            child.wait()
+                            try:
+                                if child.poll() is None:
+                                    child.kill()
+                                child.wait()
+                                if descendants is not None:
+                                    try:
+                                        descendants.wait(timeout=15)
+                                    except OSError as exc:
+                                        cleanup_errors.append(f"Cannot confirm descendant exit: {exc}")
+                            finally:
+                                if descendants is not None:
+                                    descendants.close()
+                                if cleanup_errors:
+                                    record["cleanup_error"] = "; ".join(cleanup_errors)
         except subprocess.TimeoutExpired:
             record.update(status="timed_out", error=f"Exceeded {timeout:g} seconds")
         except OSError as exc:

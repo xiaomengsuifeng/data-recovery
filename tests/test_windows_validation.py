@@ -1,9 +1,13 @@
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import MagicMock, Mock, patch
 
+from tools import validate_windows
 from tools.validate_windows import run_step, test_result_summary
 
 
@@ -38,6 +42,7 @@ class ValidationStepTests(unittest.TestCase):
         self.assertLess(result["elapsed_seconds"], 5)
         log = (self.output / result["log"]).read_text(encoding="utf-8")
         self.assertIn("Exceeded", log)
+        (self.output / result["log"]).unlink()
 
     def test_missing_executable_is_a_failed_check(self):
         result = run_step("missing", [str(self.output / "not-installed.exe")],
@@ -57,6 +62,96 @@ class ValidationStepTests(unittest.TestCase):
         self.assertEqual(held.read_text(), "child")
         # Windows refuses this unlink if the descendant still has it open.
         held.unlink()
+        (self.output / result["log"]).unlink()
+
+    @unittest.skipUnless(os.name == "nt", "Windows nested process-tree cleanup")
+    def test_nested_controller_releases_inner_descendants_and_both_logs(self):
+        inner = self.output / "inner"
+        inner.mkdir()
+        held = inner / "held.txt"
+        leaf = "import sys,time; f=open(sys.argv[1], 'w'); f.write('nested child'); f.flush(); time.sleep(30)"
+        parent = ("import subprocess,sys,time; "
+                  f"subprocess.Popen([sys.executable, '-c', {leaf!r}, {str(held)!r}]); time.sleep(30)")
+        # Embedded Python ignores the working directory and PYTHONPATH. Pass
+        # helper locations explicitly, keeping the parent's application copy.
+        application_root = Path(sys.modules["recovery_core.common"].__file__).resolve().parents[1]
+        helper_root = Path(validate_windows.__file__).resolve().parents[1]
+        controller = (
+            "import os,sys; from pathlib import Path; "
+            f"sys.path[:0]=[{str(application_root)!r}, {str(helper_root)!r}]; "
+            "import recovery_core.common; from tools.validate_windows import run_step; "
+            f"result=run_step('nested', [sys.executable, '-c', {parent!r}], Path({str(inner)!r}), dict(os.environ), timeout=1); "
+            "assert result['status']=='timed_out', result; assert 'cleanup_error' not in result, result; "
+            f"held=Path({str(held)!r}); assert held.read_text()=='nested child'; held.unlink(); "
+            f"Path({str(inner / 'nested.log')!r}).unlink(); print('nested tree and log released', flush=True)")
+        result = self.invoke(controller, timeout=15)
+        self.assertEqual(result["status"], "passed", (self.output / result["log"]).read_text())
+        self.assertIn("nested tree and log released", (self.output / result["log"]).read_text())
+        (self.output / result["log"]).unlink()
+
+    def _mock_timeout(self, name, *, capture_error=None, taskkill_result=0, taskkill_error=None, wait_error=None):
+        events = []
+        child = MagicMock()
+        child.__enter__.return_value = child
+        child.pid = 123
+        child.poll.side_effect = [None, 0]
+        child.wait.side_effect = [subprocess.TimeoutExpired(["check"], .1), 0]
+        descendants = Mock()
+
+        def capture(pid):
+            events.append("capture")
+            self.assertEqual(pid, child.pid)
+            if capture_error:
+                raise capture_error
+            return descendants
+
+        def taskkill(*args, **kwargs):
+            events.append("taskkill")
+            if taskkill_error:
+                raise taskkill_error
+            return SimpleNamespace(returncode=taskkill_result)
+
+        def wait(timeout):
+            events.append("wait")
+            self.assertEqual(timeout, 15)
+            if wait_error:
+                raise wait_error
+
+        descendants.wait.side_effect = wait
+        descendants.close.side_effect = lambda: events.append("close")
+        # Isolate this module's OS branch without changing pathlib's platform;
+        # the control-flow tests also run on non-Windows CI.
+        with patch.object(validate_windows, "os", SimpleNamespace(name="nt", environ=os.environ)), \
+                patch.object(subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+                patch.object(subprocess, "Popen", return_value=child), \
+                patch.object(subprocess, "run", side_effect=taskkill), \
+                patch.object(validate_windows, "_WindowsDescendants", side_effect=capture):
+            result = run_step(name, ["check"], self.output, self.environment, timeout=.1)
+        self.assertEqual(result["status"], "timed_out")
+        self.assertEqual(result["error"], "Exceeded 0.1 seconds")
+        self.assertIsNone(result["returncode"])
+        self.assertEqual(child.wait.call_count, 2)
+        return result, events
+
+    def test_timeout_retains_descendants_before_termination_and_waits_before_close(self):
+        result, events = self._mock_timeout("ordering")
+        self.assertEqual(events, ["capture", "taskkill", "wait", "close"])
+        self.assertNotIn("cleanup_error", result)
+
+    def test_cleanup_failures_do_not_hide_timeout_or_skip_handle_cleanup(self):
+        scenarios = (
+            ({"capture_error": OSError("snapshot failed")}, "snapshot failed", ["capture", "taskkill"]),
+            ({"taskkill_result": 5}, "taskkill exited with 5", ["capture", "taskkill", "wait", "close"]),
+            ({"taskkill_error": OSError("taskkill unavailable")}, "taskkill unavailable", ["capture", "taskkill", "wait", "close"]),
+            ({"taskkill_error": subprocess.TimeoutExpired(["taskkill"], 15)}, "timed out", ["capture", "taskkill", "wait", "close"]),
+            ({"wait_error": TimeoutError("descendant still running")}, "descendant still running", ["capture", "taskkill", "wait", "close"]),
+            ({"wait_error": OSError("wait failed")}, "wait failed", ["capture", "taskkill", "wait", "close"]),
+        )
+        for index, (kwargs, message, expected) in enumerate(scenarios):
+            with self.subTest(message=message):
+                result, events = self._mock_timeout(f"failure-{index}", **kwargs)
+                self.assertIn(message, result["cleanup_error"])
+                self.assertEqual(events, expected)
 
     def test_existing_log_cannot_be_overwritten(self):
         log = self.output / "check.log"

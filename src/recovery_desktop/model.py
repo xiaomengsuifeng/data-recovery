@@ -72,7 +72,7 @@ class CandidateModel(QAbstractTableModel):
         path = item.get("original_path")
         parsed = PureWindowsPath(path or item["observed_path"])
         evidence = "原名待确认" if not path else ("回收站记录" if "recycle_metadata" in item.get("path_evidence", "") else "文件记录")
-        if item.get("recovery_method") in ("png_carving", "jpeg_carving"):
+        if item.get("recovery_method") in ("png_carving", "jpeg_carving", "office_carving"):
             evidence = "深度扫描·生成名称"
             if item.get("carving", {}).get("reconstructed"):
                 evidence = "JPEG 碎片重组·待核对"
@@ -118,6 +118,8 @@ class CandidateModel(QAbstractTableModel):
                 return (item.get("original_path") or item["observed_path"]) + "\n" + "\n".join(item.get("warnings", []))
             if item.get("recovery_method") == "png_carving":
                 return "PNG 内容扫描：显示名称由程序生成，原名与目录未知。\n块结构与 CRC 通过，仍需预览和保存后检查。"
+            if item.get("recovery_method") == "office_carving":
+                return "Office 内容扫描：显示名称由程序生成，原名与目录未知。\n连续 ZIP 结构与 CRC 已校验，不代表文档内容与删除前一致；保存后仍需核对。"
             return (item.get("original_path") or item["observed_path"]) + "\n文件内容需通过预览或保存后检查。"
         if role == Qt.ItemDataRole.ForegroundRole and column == 5:
             return QColor("#9b681a" if not item.get("original_path") else "#18786c")

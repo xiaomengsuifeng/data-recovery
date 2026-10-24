@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import __version__
-from . import carving, ntfs_log, jpeg
+from . import carving, ntfs_log, jpeg, office
 from .common import (RecoveryError, check_identity, image_identity, new_directory,
                      read_json, regular_file, sha256_file, write_json)
 from .recycle_bin import InvalidRecycleMetadata, pair_key, parse_dollar_i
@@ -90,12 +90,13 @@ def _associate_recycle(candidates: list[dict], backend: Tsk, image: Path,
 
 def scan(image: Path | VolumeSource, output: Path, *, backend: Tsk, offset: int = 0,
          sector_size: int = 512, max_candidates: int = 10000, deep_png: bool = False,
-         deep_log: bool = False, deep_jpeg: bool = False, reassemble_jpeg: bool = False) -> dict:
+         deep_log: bool = False, deep_jpeg: bool = False, reassemble_jpeg: bool = False,
+         deep_office: bool = False) -> dict:
     options = dict(max_candidates=max_candidates, deep_png=deep_png, deep_log=deep_log,
-                   deep_jpeg=deep_jpeg, reassemble_jpeg=reassemble_jpeg)
+                   deep_jpeg=deep_jpeg, reassemble_jpeg=reassemble_jpeg, deep_office=deep_office)
     _validate_scan_options(options)
     if isinstance(image, VolumeSource):
-        if deep_log or deep_png or deep_jpeg or reassemble_jpeg:
+        if deep_log or deep_png or deep_jpeg or reassemble_jpeg or deep_office:
             raise RecoveryError("内容深度扫描和旧日志恢复仅支持镜像文件，请先采集镜像。")
         identity = volume_identity(image.mount)
         ensure_safe_locations(identity, output)
@@ -121,10 +122,11 @@ def scan(image: Path | VolumeSource, output: Path, *, backend: Tsk, offset: int 
 
 
 def _validate_scan_options(options):
-    if (not isinstance(options, dict) or set(options) !=
-            {"max_candidates", "deep_png", "deep_log", "deep_jpeg", "reassemble_jpeg"}
+    legacy = {"max_candidates", "deep_png", "deep_log", "deep_jpeg", "reassemble_jpeg"}
+    if (not isinstance(options, dict) or set(options) not in (legacy, legacy | {"deep_office"})
             or type(options["max_candidates"]) is not int or not 1 <= options["max_candidates"] <= 100000
             or any(type(options[key]) is not bool for key in ("deep_png", "deep_log", "deep_jpeg", "reassemble_jpeg"))
+            or ("deep_office" in options and type(options["deep_office"]) is not bool)
             or (options["reassemble_jpeg"] and not options["deep_jpeg"])):
         raise RecoveryError("Invalid deep scan options or --max-candidates (1..100000).")
 
@@ -138,11 +140,13 @@ def resume_scan(session: Path, *, backend: Tsk) -> dict:
                 or state.get("prototype_version") != __version__
                 or not isinstance(state.get("source"), dict) or state["source"].get("kind") == "windows_volume"
                 or not isinstance(state.get("stages"), dict)
-                or set(state["stages"]) - {"metadata", "png", "jpeg", "log"}
+                or set(state["stages"]) - {"metadata", "png", "jpeg", "office", "log"}
                 or not isinstance(state.get("backend"), dict)
                 or state["backend"].get("versions") != backend.versions):
             raise RecoveryError("扫描断点格式或版本不匹配；实时卷无法断点续扫，请先采集镜像。")
         _validate_scan_options(state.get("options"))
+        if "office" in state["stages"] and not state["options"].get("deep_office", False):
+            raise RecoveryError("Office scan stage requires its saved scan option.")
         for stage in state["stages"].values():
             if not isinstance(stage, dict) or set(stage) not in ({"partial"}, {"result"}):
                 raise RecoveryError("Invalid saved scan stage.")
@@ -190,17 +194,18 @@ def _continue_scan_locked(directory, state, backend):
             return candidates, warnings
         candidates, warnings = run_stage(state, "metadata", path, metadata)
         _validate_candidates(candidates)
-        summaries = {"carving": None, "jpeg": None, "ntfs_log": None}
+        summaries = {"carving": None, "jpeg": None, "office": None, "ntfs_log": None}
         for enabled, stage, key, function, extra in (
                 (options["deep_png"], "png", "carving", carving.scan_png, {}),
                 (options["deep_jpeg"], "jpeg", "jpeg", jpeg.scan_jpeg, {"reassemble": options["reassemble_jpeg"]}),
+                (options.get("deep_office", False), "office", "office", office.scan_office, {}),
                 (options["deep_log"], "log", "ntfs_log", ntfs_log.scan_log, {})):
             if not enabled:
                 continue
             recovered, summary = run_stage(state, stage, path, lambda: function(
                 image, offset, sector_size, backend=backend, max_candidates=maximum - len(candidates), **extra))
             for candidate in recovered:
-                if stage in ("png", "jpeg"):
+                if stage in ("png", "jpeg", "office"):
                     fingerprint = f"{stage}:{candidate['carving']['image_offset']}"
                 else:
                     info = candidate["ntfs_log"]
@@ -227,6 +232,7 @@ def _continue_scan_locked(directory, state, backend):
             "limitations": [
                 "Deleted NTFS/exFAT records and allocation pointers may refer to reused content; export does not prove integrity.",
                 "Content carving generates names, may duplicate metadata candidates, and cannot establish original paths.",
+                "Office carving accepts bounded contiguous DOCX/XLSX containers; structure and CRC checks do not prove original document content.",
                 "JPEG reconstruction is bounded and uncertain; unsupported fragmentation is not silently declared recovered.",
                 "NTFS log evidence is format-dependent; missing ranges remain explicit fragments.",
                 "No EFS/BitLocker decryption, overwritten-byte recovery, or TRIM reversal is provided."]}
@@ -286,6 +292,8 @@ def _validate_candidates(candidates) -> None:
             carving.validate_candidate(candidate)
         elif method == "jpeg_carving":
             jpeg.validate_candidate(candidate)
+        elif method == "office_carving":
+            office.validate_candidate(candidate)
         elif method == "ntfs_log":
             ntfs_log.validate_candidate(candidate)
         elif method in ("ntfs_metadata", "exfat_metadata"):
@@ -313,6 +321,9 @@ def extract_candidate(image: Path, offset: int, sector_size: int, candidate: dic
     elif candidate.get("recovery_method") == "jpeg_carving":
         image = regular_file(image)
         jpeg.extract_jpeg(image, offset, sector_size, candidate, output, backend=backend)
+    elif candidate.get("recovery_method") == "office_carving":
+        image = regular_file(image)
+        office.extract_office(image, offset, sector_size, candidate, output, backend=backend)
     elif candidate.get("recovery_method") == "ntfs_log":
         image = regular_file(image)
         ntfs_log.extract_log(image, offset, sector_size, candidate, output, backend=backend)

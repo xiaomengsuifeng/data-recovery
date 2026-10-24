@@ -43,6 +43,8 @@ python3 -B -m recovery_core validate-fixture /path/to/ntfs-fixture-ID --output /
 
 `scan --deep-png` 额外扫描所选 NTFS / exFAT 分区的未分配空间，`validate-fixture --deep-png` 在各阶段使用同一选项。默认仍只扫描删除记录。核心 `carving.py` 根据 NTFS `$Bitmap` 或 exFAT 分配位图找到连续未分配范围，只以 PNG 签名、块长度、关键块顺序、IHDR 字段、CRC 和 IEND 判断边界；不读取原件清单或推断原名。内容深度扫描不接受实时卷。
 
+`scan --deep-office` 在所选镜像分区的未分配空间查找连续 DOCX/XLSX。`office.py` 处理空闲区、跨块签名、候选和扫描断点，`ooxml.py` 使用标准库核对 ZIP/OPC 结构；不新增核心依赖。预览与导出重新验证范围、分配状态、结构、类型及 SHA-256，候选仍为 `exported_unverified`。格式边界、资源限制、独立文档验收命令集中维护于 [Office 内容扫描](milestones/18-office-content-recovery.md)。本轮 office 便携包包含该能力，构建后的验收单独记录于 [Office 增强包](milestones/19-office-portable-package.md)。
+
 `validate-fixture` 接收 `New-RecoveryFixture.ps1` 生成的完整目录，先核对删除前原件和阶段镜像/清单，再逐阶段扫描、导出、验证。NTFS 为四阶段，可附加第五个写入阶段；exFAT 为删除前、直接删除后两阶段。输出在样本目录之外，几何参数自动核对；内容及路径全部匹配才退出 0。[Windows 自动生成与验收方法](windows-testing.md)
 
 ## 扩展功能 CLI 与进度格式
@@ -58,7 +60,7 @@ python3 -B -m recovery_core validate-fixture /path/to/ntfs-fixture-ID --output /
 
 `acquisition.json` 的 `ranges` 连续覆盖源大小，状态为 `good / bad / pending`；good 区域保存 SHA-256，最终 bad 区域用零占位。文件写入并 fsync 后，才原子发布进度；重启会核对源身份、目标 inode/尺寸及 good 区域摘要。文件源核对路径、inode、设备、大小及 mtime；设备源核对磁盘身份和布局，不证明活动源内容未变。目录锁防止并发续采。范围记录最多 200,000 项，JSON 最多 64 MiB。采集退出码：完整 0、含坏区 1、失败 2、取消 130。
 
-`scan-progress.json` 记录软件/TSK 版本、完整镜像摘要、选项及各阶段状态。元数据保存已访问目录与剩余队列；PNG/JPEG 每个扫描块保存游标、候选及资源预算；已完成阶段直接复用。重启需要版本、源路径和 SHA-256 一致。NTFS 日志按阶段重新执行，实时卷不续扫。写入临时文件后原子替换，失败保留之前进度；最终 `session.json` 也先完整写入并同步，再以不覆盖模式原子发布，发布失败可从已完成阶段续接。Windows 使用拒绝覆盖的 rename；POSIX 使用硬链接发布，扫描记录目录须位于支持硬链接的文件系统，不支持时明确失败并保留进度。
+`scan-progress.json` 记录软件/TSK 版本、完整镜像摘要、选项及各阶段状态。元数据保存已访问目录与剩余队列；PNG/JPEG/Office 每个扫描块保存游标、候选及资源预算；已完成阶段直接复用。重启需要版本、源路径和 SHA-256 一致。此前 rc2 的旧选项集合仍被接受，缺少 `deep_office` 等同关闭；含 Office 阶段却未启用该选项的断点拒绝续扫。NTFS 日志按阶段重新执行，实时卷不续扫。写入临时文件后原子替换，失败保留之前进度；最终 `session.json` 也先完整写入并同步，再以不覆盖模式原子发布，发布失败可从已完成阶段续接。Windows 使用拒绝覆盖的 rename；POSIX 使用硬链接发布，扫描记录目录须位于支持硬链接的文件系统，不支持时明确失败并保留进度。
 
 `jpeg.py` 校验 SOI/EOI、量化表、Huffman 表、扫描头、尺寸和采样；基线顺序 DCT 消耗精确数量的块与熵数据，并检查填充和重启标记。渐进式仅检查标记、表与扫描顺序，标为 `progressive_markers`。连续 JPEG 上限 64 MiB / 4000 万像素；基线重组上限 8 MiB，最多 32 个物理顺序空闲段，或前 8 个头部簇边界与 ±4 MiB 内最近的 128 个空闲尾部簇。多个有效不同内容则跳过，达到搜索边界会记录。所有重组候选仍为待核对，最多 100,000 次签名尝试，额外读取预算为 max(16 MiB, 分区完整簇空间的两倍)。
 
@@ -147,9 +149,9 @@ New-Item -ItemType Directory -Force .\artifacts
 
 ```sh
 python3 tools/fetch_windows_runtime.py
-python3 tools/build_windows_bundle.py
-.venv/bin/python tools/audit_windows_pe.py dist/ShiHui-0.3.0rc2-windows-x64 --output artifacts/windows-pe-audit.json
-python3 dist/ShiHui-0.3.0rc2-windows-x64/check_package.py
+python3 tools/build_windows_bundle.py --output dist/ShiHui-0.3.0rc2-office-20261024-windows-x64
+.venv/bin/python tools/audit_windows_pe.py dist/ShiHui-0.3.0rc2-office-20261024-windows-x64 --output artifacts/windows-pe-audit.json
+python3 dist/ShiHui-0.3.0rc2-office-20261024-windows-x64/check_package.py
 ```
 
 `tools/runtime-lock.json` 记录版本、来源、长度、SHA-256、选用模块和对应源码。下载器只下载构建依赖，软件恢复过程中不联网。错误归档或 `.incomplete` 文件会保留并报错，检查后移走该文件再重试。
@@ -168,4 +170,6 @@ python3 dist/ShiHui-0.3.0rc2-windows-x64/check_package.py
 
 上一轮本地包 `ShiHui-0.2.0-volume-validation-windows-x64` 包含直接卷验收脚本、Python 辅助工具和重新挂载盘符修复。包内 398 个文件清单及 147 个 PE 检查通过，实际包内 Qt/TSK 完成清空回收站阶段的只读虚拟卷验收。该轮 221 项管理员测试无失败、无跳过。[历史验收及包摘要](milestones/09-live-volume-validation.md)
 
-当前候选包为 `ShiHui-0.3.0rc2-windows-x64`，包含 exFAT、JPEG 内容扫描与有界重组、只读采集及扫描续接，并修复坏区零填充短写和损坏断点的处理。359 项管理员测试全部通过，无失败或跳过。包内运行时与发布 ZIP 的最终校验另存到验收材料，不修改已生成的包。rc1 未完成扫描的断点仍需原版本继续，或在 rc2 重新扫描；已完成扫描记录不受此版本限制。既有包尚未包含 2026-10-04、2026-10-23 的源码优化，也未发布新的 GitHub Release。[包交付状态](milestones/12-automated-coverage.md) · [当前源码优化](milestones/16-resume-lock-optimization.md)
+此前候选包为 `ShiHui-0.3.0rc2-windows-x64`，包含 exFAT、JPEG 内容扫描与有界重组、只读采集及扫描续接，并修复坏区零填充短写和损坏断点的处理。359 项管理员测试全部通过，无失败或跳过。包内运行时与发布 ZIP 的最终校验另存到验收材料，不修改已生成的包。rc1 未完成扫描的断点仍需原版本继续，或在 rc2 重新扫描；已完成扫描记录不受此版本限制。2026-10-24 重打包为 `ShiHui-0.3.0rc2-optimized-20261024-windows-x64`，纳入后续源码优化，版本和断点格式保持不变。新包实际验收记录独立保存，不沿用此前管理员测试结果；尚未发布新的 GitHub Release。[重打包及验收](milestones/17-optimized-portable-package.md) · [包交付状态](milestones/12-automated-coverage.md) · [当前源码优化](milestones/16-resume-lock-optimization.md)
+
+DOCX/XLSX 增强另打为 `ShiHui-0.3.0rc2-office-20261024-windows-x64`，保留 optimized 包不变。独立 Office 验收工具一并放入 `validation/`，包内运行时验收、摘要及提交关联记录见 [Office 增强包交付](milestones/19-office-portable-package.md)。
