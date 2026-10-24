@@ -114,7 +114,7 @@ PNG 以 1 MiB 块搜索、64 KiB 块校验，支持跨读取块边界的签名�
 QT_QPA_PLATFORM=offscreen .venv/bin/python -B tools/run_desktop_demo.py --output artifacts/desktop-new --tsk-bin /path/to/tsk/bin
 ```
 
-覆盖入口需要 `[desktop,test]` 开发依赖，输出每项测试/子用例、日志、JSON 和可浏览的 HTML；新目录不会覆盖之前证据。完整套件包含四阶段验收、Windows 兼容、PNG/JPEG、旧日志、片段、采集/扫描续接、异常处理及界面回归。当前用例数量、覆盖率、性能基准及权限跳过见[源码优化验收](milestones/13-project-optimization.md)，逐功能检查及参数见[测试矩阵](test-matrix.md)。自动套件与实际 VHD 删除实验分别保存证据。`run_desktop_demo.py` 操作实际 Qt 窗口和工作线程，输出截图、扫描/恢复/校验报告；离屏渲染适用于开发 CI，不等于 Windows 原生窗口或真实磁盘测试。
+覆盖入口需要 `[desktop,test]` 开发依赖，输出每项测试/子用例、日志、JSON 和可浏览的 HTML；新目录不会覆盖之前证据。完整套件包含四阶段验收、Windows 兼容、PNG/JPEG、旧日志、片段、采集/扫描续接、异常处理及界面回归。当前用例数量、覆盖率、续扫占用基准及权限跳过见[续扫优化验收](milestones/16-resume-lock-optimization.md)，断点快照基准见[快照优化](milestones/15-checkpoint-snapshot-optimization.md)，候选表和 JPEG 去重基准见[此前优化](milestones/14-candidate-memory-and-jpeg-optimization.md)，逐功能检查及参数见[测试矩阵](test-matrix.md)。自动套件与实际 VHD 删除实验分别保存证据。`run_desktop_demo.py` 操作实际 Qt 窗口和工作线程，输出截图、扫描/恢复/校验报告；离屏渲染适用于开发 CI，不等于 Windows 原生窗口或真实磁盘测试。
 
 `tools/run_desktop_acceptance.py` 对独立原件清单和 NTFS / exFAT 镜像执行完整原生窗口验收，通过 `--scale 1 / 1.25 / 1.5 / 2` 分别启动不同缩放的 Qt 进程；不改系统设置。当前源码入口在测试进程中关闭原生 DPI 倍乘，再设置指定比例，并断言实际像素比，避免系统已为 150% 时再次相乘。报告记录 `scale_mode: fixed_test_process_dpr`；真实跨屏切换仍需单独验收。它检查窗口范围、按钮可达、文本/图片预览、恢复内容与原路径、会话重开和取消后的状态。便携包用 `--installed-runtime` 保证测试包内模块；既有包的旧脚本仍保留原行为。[执行方法](milestones/10-software-completion.md)
 
@@ -133,7 +133,7 @@ New-Item -ItemType Directory -Force .\artifacts
 
 该入口运行全部单元测试、TSK 启动检查、Windows PowerShell 5.1 语法检查、只读卷枚举，以及 NIST 镜像桌面演示；不创建测试卷或触发 UAC。`--qt-platform windows` 会短暂显示原生窗口，默认 `offscreen`。没有缓存时会下载并校验固定 NIST 样本，解压需要约 1 GiB 空间。输出中的 `tests.json` 逐项记录跳过原因，`validation.json` 汇总步骤结果，`desktop/` 保存截图和恢复证据。失败或超时返回非零退出码，已有输出不会覆盖。
 
-普通用户运行时，符号链接用例可能因权限不足而跳过；2026-09-21 的管理员套件为 359 项，全部通过且无跳过，不代表新增用例也已在管理员环境执行。覆盖入口 `run_automated_tests.py --require-no-skips` 可要求无跳过验收。统一入口中的 `windows_image_workflow_verified` 仅表示镜像流程，`full_windows_acceptance_verified` 保持为 `false`。实际 VHD 实验的组合场景仍为 `incomplete`，不能用自动测试通过覆盖该结果。[当前源码记录与边界](milestones/13-project-optimization.md)
+普通用户运行时，符号链接用例可能因权限不足而跳过；2026-09-21 的管理员套件为 359 项，全部通过且无跳过，不代表新增用例也已在管理员环境执行。覆盖入口 `run_automated_tests.py --require-no-skips` 可要求无跳过验收。统一入口中的 `windows_image_workflow_verified` 仅表示镜像流程，`full_windows_acceptance_verified` 保持为 `false`。实际 VHD 实验的组合场景仍为 `incomplete`，不能用自动测试通过覆盖该结果。[当前源码记录与边界](milestones/16-resume-lock-optimization.md)
 
 演示使用 NIST DFR-01 镜像，导出 4,296 字节的 `Bunda.txt`，与文档指定的删除后磁盘区域核对。这不是独立删除前原件，也不是普遍恢复率证据。[样本说明](../tests/integration/fixture-source.md)
 
@@ -168,4 +168,4 @@ python3 dist/ShiHui-0.3.0rc2-windows-x64/check_package.py
 
 上一轮本地包 `ShiHui-0.2.0-volume-validation-windows-x64` 包含直接卷验收脚本、Python 辅助工具和重新挂载盘符修复。包内 398 个文件清单及 147 个 PE 检查通过，实际包内 Qt/TSK 完成清空回收站阶段的只读虚拟卷验收。该轮 221 项管理员测试无失败、无跳过。[历史验收及包摘要](milestones/09-live-volume-validation.md)
 
-当前候选包为 `ShiHui-0.3.0rc2-windows-x64`，包含 exFAT、JPEG 内容扫描与有界重组、只读采集及扫描续接，并修复坏区零填充短写和损坏断点的处理。359 项管理员测试全部通过，无失败或跳过。包内运行时与发布 ZIP 的最终校验另存到验收材料，不修改已生成的包。rc1 未完成扫描的断点仍需原版本继续，或在 rc2 重新扫描；已完成扫描记录不受此版本限制。既有包尚未包含 2026-10-04 的源码优化，也未发布新的 GitHub Release。[包交付状态](milestones/12-automated-coverage.md) · [当前源码优化](milestones/13-project-optimization.md)
+当前候选包为 `ShiHui-0.3.0rc2-windows-x64`，包含 exFAT、JPEG 内容扫描与有界重组、只读采集及扫描续接，并修复坏区零填充短写和损坏断点的处理。359 项管理员测试全部通过，无失败或跳过。包内运行时与发布 ZIP 的最终校验另存到验收材料，不修改已生成的包。rc1 未完成扫描的断点仍需原版本继续，或在 rc2 重新扫描；已完成扫描记录不受此版本限制。既有包尚未包含 2026-10-04、2026-10-23 的源码优化，也未发布新的 GitHub Release。[包交付状态](milestones/12-automated-coverage.md) · [当前源码优化](milestones/16-resume-lock-optimization.md)

@@ -17,7 +17,10 @@ def filename(item):
 
 
 def category(item):
-    suffix = PureWindowsPath(filename(item)).suffix.lower()
+    return _category_for_suffix(PureWindowsPath(filename(item)).suffix.lower())
+
+
+def _category_for_suffix(suffix):
     if suffix in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".gif", ".bmp", ".webp", ".heic", ".raw", ".cr2"}:
         return "图片"
     if suffix in {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".pdf", ".txt", ".md", ".csv", ".odt"}:
@@ -25,6 +28,11 @@ def category(item):
     if suffix in {".mp4", ".mov", ".mkv", ".avi", ".mp3", ".wav", ".flac", ".m4a"}:
         return "影音"
     return "其他"
+
+
+def _casefold_shared(value):
+    folded = value.casefold()
+    return value if folded == value else folded
 
 
 class CandidateModel(QAbstractTableModel):
@@ -43,10 +51,14 @@ class CandidateModel(QAbstractTableModel):
 
     def reset(self, candidates):
         items = [dict(c) for c in candidates if c["kind"] == "file"]
-        display = [self._display_values(item) for item in items]
-        sorts = [tuple(item["size"] if column == 3 else value.casefold()
+        display, directories = [], {}
+        for item in items:
+            values = self._display_values(item)
+            directory = directories.setdefault(values[4], values[4])
+            display.append((*values[:4], directory, values[5]))
+        sorts = [tuple(item["size"] if column == 3 else _casefold_shared(value)
                        for column, value in enumerate(values)) for item, values in zip(items, display)]
-        searches = [(item.get("original_path") or item["observed_path"]).casefold() for item in items]
+        searches = [_casefold_shared(item.get("original_path") or item["observed_path"]) for item in items]
         self.beginResetModel()
         self.items = items
         self._display_rows, self._sort_rows, self.search_text = display, sorts, searches
@@ -58,19 +70,20 @@ class CandidateModel(QAbstractTableModel):
     @staticmethod
     def _display_values(item):
         path = item.get("original_path")
+        parsed = PureWindowsPath(path or item["observed_path"])
         evidence = "原名待确认" if not path else ("回收站记录" if "recycle_metadata" in item.get("path_evidence", "") else "文件记录")
         if item.get("recovery_method") in ("png_carving", "jpeg_carving"):
             evidence = "深度扫描·生成名称"
             if item.get("carving", {}).get("reconstructed"):
                 evidence = "JPEG 碎片重组·待核对"
-        display_name = filename(item)
+        display_name = parsed.name
         if item.get("recovery_method") == "ntfs_log":
             evidence = "旧日志·历史名称" if path else "旧日志·原目录未知"
             if item.get("content_status") == "fragment":
                 evidence = "旧日志·不完整片段"
                 display_name += "（片段）"
-        return ("", display_name, category(item), format_size(item["size"]),
-                str(PureWindowsPath(path).parent) if path else "原目录未知", evidence)
+        return ("", display_name, _category_for_suffix(parsed.suffix.lower()), format_size(item["size"]),
+                str(parsed.parent) if path else "原目录未知", evidence)
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.items)
@@ -156,6 +169,19 @@ class CandidateFilter(QSortFilterProxyModel):
         self.query = ""
         self.kind = "全部类型"
         self.setSortRole(Qt.ItemDataRole.UserRole)
+
+    def lessThan(self, left, right):
+        if (self.sortRole() != Qt.ItemDataRole.UserRole
+                or self.sortCaseSensitivity() != Qt.CaseSensitivity.CaseSensitive
+                or self.isSortLocaleAware()):
+            return super().lessThan(left, right)
+        rows = self.sourceModel()._sort_rows
+        left_value, right_value = rows[left.row()][left.column()], rows[right.row()][right.column()]
+        if left.column() == 3 or (left_value.isascii() and right_value.isascii()):
+            return left_value < right_value
+        # QString sorts UTF-16 code units, unlike Python's Unicode code points.
+        return (left_value.encode("utf-16-be", errors="surrogatepass")
+                < right_value.encode("utf-16-be", errors="surrogatepass"))
 
     def configure(self, query, kind):
         query = query.casefold().strip()

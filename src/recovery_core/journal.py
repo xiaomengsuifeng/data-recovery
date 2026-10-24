@@ -12,6 +12,39 @@ from pathlib import Path
 from .common import RecoveryError
 
 _stage = ContextVar("scan_stage", default=None)
+_SCALAR_TYPES = frozenset((str, int, float, bool, type(None)))
+_MISSING = object()
+
+
+def _snapshot(value, memo=None):
+    """Copy checkpoint containers without dispatching deepcopy for every scalar.
+
+    Keep aliases/cycles through one memo. Other types (including stage-result
+    tuples) delegate to deepcopy with that same memo.
+    """
+    kind = type(value)
+    if kind in _SCALAR_TYPES:
+        return value
+    if memo is None:
+        memo = {}
+    identity = id(value)
+    previous = memo.get(identity, _MISSING)
+    if previous is not _MISSING:
+        return previous
+    if kind is dict:
+        result = {}
+        memo[identity] = result
+        for key, item in value.items():
+            key = key if type(key) in _SCALAR_TYPES else _snapshot(key, memo)
+            result[key] = item if type(item) in _SCALAR_TYPES else _snapshot(item, memo)
+        return result
+    if kind is list:
+        result = []
+        memo[identity] = result
+        for item in value:
+            result.append(item if type(item) in _SCALAR_TYPES else _snapshot(item, memo))
+        return result
+    return copy.deepcopy(value, memo)
 
 
 def atomic_json(path: Path, value: dict, *, exclusive: bool = False):
@@ -70,26 +103,26 @@ def exclusive_job(directory: Path):
 
 def partial() -> dict | None:
     context = _stage.get()
-    return copy.deepcopy(context[0]["stages"].get(context[1], {}).get("partial")) if context else None
+    return _snapshot(context[0]["stages"].get(context[1], {}).get("partial")) if context else None
 
 
 def save_partial(value: dict):
     context = _stage.get()
     if context:
         state, name, path = context
-        state["stages"][name] = {"partial": copy.deepcopy(value)}
+        state["stages"][name] = {"partial": _snapshot(value)}
         atomic_json(path, state)
 
 
 def run_stage(state: dict, name: str, path: Path | None, function):
     if name in state["stages"] and "result" in state["stages"][name]:
-        return copy.deepcopy(state["stages"][name]["result"])
+        return _snapshot(state["stages"][name]["result"])
     token = _stage.set((state, name, path) if path else None)
     try:
         value = function()
     finally:
         _stage.reset(token)
-    state["stages"][name] = {"result": copy.deepcopy(value)}
+    state["stages"][name] = {"result": _snapshot(value)}
     if path:
         atomic_json(path, state)
     return value

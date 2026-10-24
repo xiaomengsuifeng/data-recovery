@@ -346,7 +346,10 @@ class DesktopUITests(unittest.TestCase):
             if offset:
                 raise OperationCancelled()
             return data[:size]
-        report = acquire(image, self.root / 'capture', block_bytes=512, reader=interrupted)
+        # Keep real child-process reads without starting one per 512-byte sector.
+        report = acquire(image, self.root / 'capture', block_bytes=4096, reader=interrupted)
+        self.assertEqual(report['status'], 'cancelled')
+        self.assertEqual((report['good_bytes'], report['pending_bytes']), (4096, len(data) - 4096))
         self.window.show_acquisition(report)
         self.assertEqual(self.window.pages.currentIndex(), 3)
         self.assertIn('pending', self.window.acquisition_text.toPlainText())
@@ -354,6 +357,8 @@ class DesktopUITests(unittest.TestCase):
         self.wait_task()
         self.assertFalse(self.errors)
         self.assertEqual(self.window.last_acquisition['status'], 'completed')
+        self.assertEqual((self.window.last_acquisition['good_bytes'], self.window.last_acquisition['pending_bytes'],
+                          self.window.last_acquisition['bad_bytes']), (len(data), 0, 0))
         self.assertEqual(Path(self.window.last_acquisition['image']).read_bytes(), data)
         self.window.load_acquired()
         self.wait_task()

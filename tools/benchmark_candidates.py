@@ -22,11 +22,12 @@ from PySide6.QtWidgets import QApplication
 from recovery_desktop.app import RecoveryWindow
 
 
-def candidates(count):
+def candidates(count, *, unicode_names=False):
     suffixes = ("txt", "JPG", "mp4", "bin")
+    prefixes = ("照片😀", "报告\ue000", "Straße", "İstanbul") if unicode_names else ("",) * 4
     return [dict(id=f"{number:024x}", kind="file", inode=f"{number}-128-1",
                  size=(number * 7919) % (1 << 32),
-                 original_path=f"/恢复目录/第{number % 23}组/{count - number:08d}.{suffixes[number % 4]}",
+                 original_path=f"/恢复目录/第{number % 23}组/{prefixes[number % 4]}{count - number:08d}.{suffixes[number % 4]}",
                  observed_path=f"/observed/{number}.dat") for number in range(count)]
 
 
@@ -66,6 +67,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--counts", type=int, nargs="+", default=[1000, 10000, 100000])
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--unicode-names", action="store_true", help="Include Chinese, emoji and case-folding filenames.")
     args = parser.parse_args(argv)
     if args.repeat < 1 or any(count < 1 or count > 100000 for count in args.counts):
         parser.error("Use positive repetitions and candidate counts between 1 and 100000.")
@@ -75,11 +77,12 @@ def main(argv=None):
     window = RecoveryWindow()
     report = dict(python=sys.version, platform=platform.platform(), qt=qt_version,
                   qt_platform=os.environ["QT_QPA_PLATFORM"], repeat=args.repeat,
+                  unicode_names=args.unicode_names,
                   model_sha256=hashlib.sha256((ROOT / "src/recovery_desktop/model.py").read_bytes()).hexdigest(),
                   measurements=[])
     try:
         for count in args.counts:
-            items = candidates(count)
+            items = candidates(count, unicode_names=args.unicode_names)
             samples = [measure(window, items) for _ in range(args.repeat)]
             result = dict(count=count, samples=samples,
                           medians={key: statistics.median(sample[key] for sample in samples) for key in samples[0]})

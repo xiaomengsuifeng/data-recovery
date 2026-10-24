@@ -1,6 +1,6 @@
 # 自动测试与覆盖矩阵
 
-本文对应 0.3.0rc2 及其后续源码优化，既有便携包尚未包含 2026-10-04 的更新。测试按“支持功能、异常输入、资源边界、取消续接、来源与输出保护、界面和交付”组织。用例通过、代码覆盖率、独立原件匹配率是三个不同指标；不能互相替代，也不代表所有可能输入和硬件状态都已穷尽。
+本文对应 0.3.0rc2 及其后续源码优化，既有便携包尚未包含 2026-10-04、2026-10-23 的更新。测试按“支持功能、异常输入、资源边界、取消续接、来源与输出保护、界面和交付”组织。用例通过、代码覆盖率、独立原件匹配率是三个不同指标；不能互相替代，也不代表所有可能输入和硬件状态都已穷尽。
 
 ## 一条命令运行软件回归
 
@@ -39,12 +39,15 @@ New-Item -ItemType Directory -Force .\artifacts
 | 分配位图优化 | 全部单字节位图与尾簇、跨块范围、均匀/稀疏/混合位图、逐位参照、填充和截断、取消 | `test_bitmap.py` |
 | 扫描结果发布 | JSON 写入中断、fsync/发布失败后续扫、保留已有结果、最终进度写失败仍能重开 | `test_scan_publication.py` |
 | 导出路径冲突 | 文件与目录同名、两种顺序、大小写、多层路径、生成后缀碰撞、路径规划取消 | `test_recovery_paths.py` |
-| 大列表与会话状态 | 显示/排序/筛选一致性、数值排序、增量选择汇总、隐藏已选项、清空/重置、无效索引、损坏会话保留状态、空预览 | `test_candidate_model.py`、`test_desktop_ui.py` |
+| 大列表与会话状态 | Unicode 各列双向排序与 Qt 差分、大小跨整数边界、排序配置回退、显示/筛选一致性、增量选择、隐藏已选项、替换/清空/重载、失败重置保留状态、输入副本、无效索引、损坏会话、空预览 | `test_candidate_model.py`、`test_desktop_ui.py` |
 | JPEG | 基线/渐进标记、量化和 Huffman 表、采样/尺寸、扫描头、熵数据、重启标记、逐前缀截断、512 次固定种子变异 | `test_jpeg.py`、`test_jpeg_boundaries.py` |
 | JPEG 碎片 | 顺序多段及邻近两段、有效尾部歧义拒绝、越界/重叠描述、分配变化、摘要变化、候选/签名/读取预算 | `test_jpeg.py`、`test_jpeg_boundaries.py` |
+| JPEG 去重与续扫 | 跨块签名、重复偏移不重复验证、相同内容不同位置、失败签名计数和预算、非法断点、取消后重建索引及候选上限 | `test_jpeg_scan_index.py` |
 | 只读采集 | 文件/卷/整盘身份、扇区和块大小、超时/短读/坏扇区、先正常区再细分重试、零填充、短写循环、满盘、取消、断点和重复续采 | `test_acquisition.py`、`test_acquisition_boundaries.py`、`test_runtime_boundaries.py` |
 | 采集状态保护 | 范围覆盖与上限、非法字段、源更换、目标篡改、good 区域摘要、锁、原子进度、失败后保留 pending 状态 | `test_acquisition.py`、`test_acquisition_boundaries.py` |
 | 扫描断点 | 元数据目录队列、PNG/JPEG 块游标、完成阶段复用、版本/源/TSK/选项不符、损坏或过大 JSON、非法阶段、并发锁、fsync/替换失败 | `test_scan_resume.py`、`test_resume_boundaries.py`、`test_cli_boundaries.py` |
+| 断点快照隔离 | 嵌套候选及阶段缓存隔离、别名与循环、tuple 与子类、嵌套上下文、写盘失败后保留新内存快照和旧磁盘快照 | `test_journal_snapshots.py` |
+| 续扫锁范围 | 占用时不读取断点或源镜像、读取至发布持续持锁、预检错误/取消释放锁、并发调用不覆盖新进度 | `test_scan_locking.py` |
 | 源与目标隔离 | 源摘要变化、真实卷身份契约、同物理盘/无法确定目标拒绝、重开后重新核对、路径穿越、符号/硬链接、Windows ACL | `test_windows_contract.py`、`test_windows_output.py`、`test_core.py`、`test_verification.py`、`test_runtime_boundaries.py` |
 | 提取与报告 | 权限、目标空间、部分写入、取消、源断开、未处理数量、报告回退、已有目录/报告不覆盖、片段不算完整恢复 | `test_recovery_failures.py`、`test_cancellation.py`、`test_verification.py` |
 | 独立验证 | 删除前原件与阶段摘要、零目标、重复内容一对一匹配、字节/文件名/目录分别计数、阶段/场景/大小分组、失败与跳过不计恢复 | `test_verification.py`、`test_fixture_validation.py`、`test_live_volume_validation.py` |
@@ -80,4 +83,4 @@ GitHub Actions 配置 Linux/Windows × Python 3.11/3.13 的矩阵，并上传每
 
 真实故障盘的超时、掉电/物理拔盘、SSD TRIM 后残留、不同控制器和存储拓扑、真实 UAC 安全桌面取消、跨显示器 DPI 动态切换无法由当前文件样本证明。专用物理介质验收按用户安排暂缓。不支持的文件系统、加密解密和任意格式碎片恢复仍以[桌面说明](desktop-guide.md)的范围为准。
 
-代码遗漏行/分支、以上环境缺口和无法完整恢复的样本分别保留在覆盖报告、本文和阶段验证报告中。测试全绿不表示这些缺口已消失。[当前源码结果与性能基准](milestones/13-project-optimization.md) · [此前 rc2 便携包验收](milestones/12-automated-coverage.md)
+代码遗漏行/分支、以上环境缺口和无法完整恢复的样本分别保留在覆盖报告、本文和阶段验证报告中。测试全绿不表示这些缺口已消失。[当前续扫优化与回归结果](milestones/16-resume-lock-optimization.md) · [断点快照基准](milestones/15-checkpoint-snapshot-optimization.md) · [候选表和 JPEG 基准](milestones/14-candidate-memory-and-jpeg-optimization.md) · [此前 rc2 便携包验收](milestones/12-automated-coverage.md)

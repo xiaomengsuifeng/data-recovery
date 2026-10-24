@@ -321,6 +321,7 @@ def scan_jpeg(image: Path, offset: int, sector_size: int, *, backend, max_candid
             raise RecoveryError("Invalid JPEG scan checkpoint.")
         for item in candidates:
             validate_candidate(item)
+    candidate_offsets = {item["carving"]["image_offset"] for item in candidates}
     with image.open("rb") as stream:
         def read(start, size):
             nonlocal budget
@@ -429,7 +430,7 @@ def scan_jpeg(image: Path, offset: int, sector_size: int, *, backend, max_candid
                 while (found := data.find(SIGNATURE, search)) >= 0:
                     search = found + len(SIGNATURE)
                     absolute = base + found
-                    if any(c["carving"]["image_offset"] == absolute for c in candidates):
+                    if absolute in candidate_offsets:
                         continue
                     checks += 1
                     if checks > MAX_CHECKS:
@@ -457,6 +458,7 @@ def scan_jpeg(image: Path, offset: int, sector_size: int, *, backend, max_candid
                             raise RecoveryError("JPEG carving exceeds --max-candidates.")
                         info, extents = result
                         candidates.append(_candidate(absolute, info, extents))
+                        candidate_offsets.add(absolute)
                 position += len(block)
                 tail = data[-2:]
                 save_partial(dict(candidates=candidates, cursor=position, checks=checks,

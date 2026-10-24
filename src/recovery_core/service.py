@@ -115,7 +115,9 @@ def scan(image: Path | VolumeSource, output: Path, *, backend: Tsk, offset: int 
              "offset": offset, "sector_size": sector_size, "filesystem": filesystem,
              "backend": {"name": "The Sleuth Kit", "versions": backend.versions},
              "options": options, "stages": {}}
-    return _continue_scan(directory, state, backend)
+    from .journal import exclusive_job
+    with exclusive_job(directory):
+        return _continue_scan_locked(directory, state, backend)
 
 
 def _validate_scan_options(options):
@@ -129,118 +131,120 @@ def _validate_scan_options(options):
 
 def resume_scan(session: Path, *, backend: Tsk) -> dict:
     directory = session.resolve(strict=True)
-    state = read_json(directory / "scan-progress.json")
-    if (state.get("kind") != "scan_checkpoint" or state.get("checkpoint_version") != 1
-            or state.get("prototype_version") != __version__
-            or not isinstance(state.get("source"), dict) or state["source"].get("kind") == "windows_volume"
-            or not isinstance(state.get("stages"), dict)
-            or set(state["stages"]) - {"metadata", "png", "jpeg", "log"}
-            or not isinstance(state.get("backend"), dict)
-            or state["backend"].get("versions") != backend.versions):
-        raise RecoveryError("扫描断点格式或版本不匹配；实时卷无法断点续扫，请先采集镜像。")
-    _validate_scan_options(state.get("options"))
-    for stage in state["stages"].values():
-        if not isinstance(stage, dict) or set(stage) not in ({"partial"}, {"result"}):
-            raise RecoveryError("Invalid saved scan stage.")
-    check_identity(state["source"])
-    image = regular_file(Path(state["source"]["path"]))
-    validate_geometry(image, state["offset"], state["sector_size"])
-    if identify(image, state["offset"], state["sector_size"]) != state["filesystem"]:
-        raise RecoveryError("扫描源文件系统与断点不一致。")
-    return _continue_scan(directory, state, backend)
+    from .journal import exclusive_job
+    with exclusive_job(directory):
+        state = read_json(directory / "scan-progress.json")
+        if (state.get("kind") != "scan_checkpoint" or state.get("checkpoint_version") != 1
+                or state.get("prototype_version") != __version__
+                or not isinstance(state.get("source"), dict) or state["source"].get("kind") == "windows_volume"
+                or not isinstance(state.get("stages"), dict)
+                or set(state["stages"]) - {"metadata", "png", "jpeg", "log"}
+                or not isinstance(state.get("backend"), dict)
+                or state["backend"].get("versions") != backend.versions):
+            raise RecoveryError("扫描断点格式或版本不匹配；实时卷无法断点续扫，请先采集镜像。")
+        _validate_scan_options(state.get("options"))
+        for stage in state["stages"].values():
+            if not isinstance(stage, dict) or set(stage) not in ({"partial"}, {"result"}):
+                raise RecoveryError("Invalid saved scan stage.")
+        check_identity(state["source"])
+        image = regular_file(Path(state["source"]["path"]))
+        validate_geometry(image, state["offset"], state["sector_size"])
+        if identify(image, state["offset"], state["sector_size"]) != state["filesystem"]:
+            raise RecoveryError("扫描源文件系统与断点不一致。")
+        return _continue_scan_locked(directory, state, backend)
 
 
-def _continue_scan(directory, state, backend):
-    from .journal import atomic_json, exclusive_job, run_stage
+def _continue_scan_locked(directory, state, backend):
+    """Continue with exclusive ownership held by scan() or resume_scan()."""
+    from .journal import atomic_json, run_stage
     from . import jpeg
     identity, options = state["source"], state["options"]
     image, offset, sector_size = Path(identity["path"]), state["offset"], state["sector_size"]
     maximum = options["max_candidates"]
     path = None if identity.get("kind") == "windows_volume" else directory / "scan-progress.json"
-    with exclusive_job(directory):
-        # A crash after publishing the final session must not overwrite it.
-        if (directory / "session.json").exists():
-            report = read_json(directory / "session.json")
-            _validate_candidates(report.get("candidates"))
-            if report.get("source") != identity or report.get("status") != "scanned":
-                raise RecoveryError("扫描目录已有其他结果。")
-            return report
-        state["status"] = "running"
+    # A crash after publishing the final session must not overwrite it.
+    if (directory / "session.json").exists():
+        report = read_json(directory / "session.json")
+        _validate_candidates(report.get("candidates"))
+        if report.get("source") != identity or report.get("status") != "scanned":
+            raise RecoveryError("扫描目录已有其他结果。")
+        return report
+    state["status"] = "running"
+    if path:
+        atomic_json(path, state)
+    try:
+        def metadata():
+            candidates, warnings = backend.scan(image, offset, sector_size)
+            if len(candidates) > maximum:
+                raise RecoveryError(f"More than {maximum} candidates; increase --max-candidates explicitly.")
+            for candidate in candidates:
+                checkpoint()
+                candidate["id"] = _candidate_id(candidate["inode"], candidate["observed_path"])
+                root = candidate["observed_path"].replace("\\", "/").lstrip("/").split("/", 1)[0].lower()
+                if root in ("$orphanfiles", "$recycle.bin"):
+                    candidate["original_path"] = None
+                    candidate["path_evidence"] = "generated_or_recycle_path_only"
+                    candidate["warnings"].append("Observed system/recovery path does not establish the original directory.")
+            progress("recycle", message="关联回收站名称与内容")
+            _associate_recycle(candidates, backend, image, offset, sector_size, directory)
+            return candidates, warnings
+        candidates, warnings = run_stage(state, "metadata", path, metadata)
+        _validate_candidates(candidates)
+        summaries = {"carving": None, "jpeg": None, "ntfs_log": None}
+        for enabled, stage, key, function, extra in (
+                (options["deep_png"], "png", "carving", carving.scan_png, {}),
+                (options["deep_jpeg"], "jpeg", "jpeg", jpeg.scan_jpeg, {"reassemble": options["reassemble_jpeg"]}),
+                (options["deep_log"], "log", "ntfs_log", ntfs_log.scan_log, {})):
+            if not enabled:
+                continue
+            recovered, summary = run_stage(state, stage, path, lambda: function(
+                image, offset, sector_size, backend=backend, max_candidates=maximum - len(candidates), **extra))
+            for candidate in recovered:
+                if stage in ("png", "jpeg"):
+                    fingerprint = f"{stage}:{candidate['carving']['image_offset']}"
+                else:
+                    info = candidate["ntfs_log"]
+                    fingerprint = f"log:{info['record']}:{info['sequence']}:{info['initialization_lsn']}:{info['file_offset']}"
+                candidate["id"] = _candidate_id(fingerprint, candidate["observed_path"])
+            _validate_candidates(recovered)
+            candidates.extend(recovered)
+            summaries[key] = summary
+            warnings.extend(summary.get("warnings", []))
+            if stage == "jpeg":
+                warnings.append(f"JPEG 查找：{summary['candidate_count']} 项，其中碎片重组 "
+                                f"{summary['reconstructed_count']} 项；歧义跳过 {summary['ambiguous_headers']} 项，"
+                                f"搜索达到边界 {summary['limited_searches']} 次。重组结果需逐张核对。")
+        _validate_candidates(candidates)
+        if len(candidates) > maximum:
+            raise RecoveryError("Saved scan exceeds the candidate limit.")
+        progress("source", message="复核扫描源")
+        check_identity(identity)
+        report = {"schema_version": 1, "prototype_version": __version__, "status": "scanned",
+            "source": identity, "offset": offset, "sector_size": sector_size, "filesystem": state["filesystem"],
+            "backend": state["backend"], "candidate_count": len(candidates), "candidates": candidates,
+            "warnings": warnings, "scan_options": {k: v for k, v in options.items() if k != "max_candidates"},
+            **summaries,
+            "limitations": [
+                "Deleted NTFS/exFAT records and allocation pointers may refer to reused content; export does not prove integrity.",
+                "Content carving generates names, may duplicate metadata candidates, and cannot establish original paths.",
+                "JPEG reconstruction is bounded and uncertain; unsupported fragmentation is not silently declared recovered.",
+                "NTFS log evidence is format-dependent; missing ranges remain explicit fragments.",
+                "No EFS/BitLocker decryption, overwritten-byte recovery, or TRIM reversal is provided."]}
+        if identity.get("kind") == "windows_volume":
+            report["limitations"].append("Live volume identity is checked, but the OS may change its contents during recovery.")
+        atomic_json(directory / "session.json", report, exclusive=True)
+        state["status"] = "completed"
         if path:
             atomic_json(path, state)
-        try:
-            def metadata():
-                candidates, warnings = backend.scan(image, offset, sector_size)
-                if len(candidates) > maximum:
-                    raise RecoveryError(f"More than {maximum} candidates; increase --max-candidates explicitly.")
-                for candidate in candidates:
-                    checkpoint()
-                    candidate["id"] = _candidate_id(candidate["inode"], candidate["observed_path"])
-                    root = candidate["observed_path"].replace("\\", "/").lstrip("/").split("/", 1)[0].lower()
-                    if root in ("$orphanfiles", "$recycle.bin"):
-                        candidate["original_path"] = None
-                        candidate["path_evidence"] = "generated_or_recycle_path_only"
-                        candidate["warnings"].append("Observed system/recovery path does not establish the original directory.")
-                progress("recycle", message="关联回收站名称与内容")
-                _associate_recycle(candidates, backend, image, offset, sector_size, directory)
-                return candidates, warnings
-            candidates, warnings = run_stage(state, "metadata", path, metadata)
-            _validate_candidates(candidates)
-            summaries = {"carving": None, "jpeg": None, "ntfs_log": None}
-            for enabled, stage, key, function, extra in (
-                    (options["deep_png"], "png", "carving", carving.scan_png, {}),
-                    (options["deep_jpeg"], "jpeg", "jpeg", jpeg.scan_jpeg, {"reassemble": options["reassemble_jpeg"]}),
-                    (options["deep_log"], "log", "ntfs_log", ntfs_log.scan_log, {})):
-                if not enabled:
-                    continue
-                recovered, summary = run_stage(state, stage, path, lambda: function(
-                    image, offset, sector_size, backend=backend, max_candidates=maximum - len(candidates), **extra))
-                for candidate in recovered:
-                    if stage in ("png", "jpeg"):
-                        fingerprint = f"{stage}:{candidate['carving']['image_offset']}"
-                    else:
-                        info = candidate["ntfs_log"]
-                        fingerprint = f"log:{info['record']}:{info['sequence']}:{info['initialization_lsn']}:{info['file_offset']}"
-                    candidate["id"] = _candidate_id(fingerprint, candidate["observed_path"])
-                _validate_candidates(recovered)
-                candidates.extend(recovered)
-                summaries[key] = summary
-                warnings.extend(summary.get("warnings", []))
-                if stage == "jpeg":
-                    warnings.append(f"JPEG 查找：{summary['candidate_count']} 项，其中碎片重组 "
-                                    f"{summary['reconstructed_count']} 项；歧义跳过 {summary['ambiguous_headers']} 项，"
-                                    f"搜索达到边界 {summary['limited_searches']} 次。重组结果需逐张核对。")
-            _validate_candidates(candidates)
-            if len(candidates) > maximum:
-                raise RecoveryError("Saved scan exceeds the candidate limit.")
-            progress("source", message="复核扫描源")
-            check_identity(identity)
-            report = {"schema_version": 1, "prototype_version": __version__, "status": "scanned",
-                "source": identity, "offset": offset, "sector_size": sector_size, "filesystem": state["filesystem"],
-                "backend": state["backend"], "candidate_count": len(candidates), "candidates": candidates,
-                "warnings": warnings, "scan_options": {k: v for k, v in options.items() if k != "max_candidates"},
-                **summaries,
-                "limitations": [
-                    "Deleted NTFS/exFAT records and allocation pointers may refer to reused content; export does not prove integrity.",
-                    "Content carving generates names, may duplicate metadata candidates, and cannot establish original paths.",
-                    "JPEG reconstruction is bounded and uncertain; unsupported fragmentation is not silently declared recovered.",
-                    "NTFS log evidence is format-dependent; missing ranges remain explicit fragments.",
-                    "No EFS/BitLocker decryption, overwritten-byte recovery, or TRIM reversal is provided."]}
-            if identity.get("kind") == "windows_volume":
-                report["limitations"].append("Live volume identity is checked, but the OS may change its contents during recovery.")
-            atomic_json(directory / "session.json", report, exclusive=True)
-            state["status"] = "completed"
-            if path:
+        return report
+    except BaseException as exc:
+        state["status"] = "paused" if isinstance(exc, KeyboardInterrupt) else "failed"
+        if path:
+            try:
                 atomic_json(path, state)
-            return report
-        except BaseException as exc:
-            state["status"] = "paused" if isinstance(exc, KeyboardInterrupt) else "failed"
-            if path:
-                try:
-                    atomic_json(path, state)
-                except (OSError, RecoveryError):
-                    pass  # Preserve the earlier durable checkpoint and original failure.
-            raise
+            except (OSError, RecoveryError):
+                pass  # Preserve the earlier durable checkpoint and original failure.
+        raise
 
 
 def safe_relative_path(original: str) -> Path:
