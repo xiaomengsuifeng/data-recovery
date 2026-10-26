@@ -53,6 +53,33 @@ class ScanResumeTests(unittest.TestCase):
             resume_scan(self.output, backend=self.backend)
         self.assertFalse((self.output / "session.json").exists())
 
+    def test_legacy_completed_metadata_keeps_limit_warning_and_unknown_coverage(self):
+        self.interrupt_png()
+        state = read_json(self.output / 'scan-progress.json')
+        warning = 'Deleted directory traversal reached its 2,000-record limit; some paths remain unvisited.'
+        state['stages']['metadata']['result'][1].append(warning)
+        self.assertNotIn('metadata_traversal', state)
+        atomic_json(self.output / 'scan-progress.json', state)
+        # A backend reused from another scan must not certify a cached result.
+        self.backend.traversal_summary = {'complete': True}
+        with patch.object(self.backend, 'scan', side_effect=AssertionError('cached metadata must remain cached')):
+            report = resume_scan(self.output, backend=self.backend)
+        self.assertIn(warning, report['warnings'])
+        self.assertNotIn('metadata_traversal', report)
+
+    def test_completed_metadata_summary_survives_later_stage_resume(self):
+        summary = dict(strategy='full_metadata', root_listing_completed=True,
+                       directories_discovered=2001, directories_visited=2001, directories_failed=0,
+                       directories_pending=0, budget_reached=False, complete=True)
+        self.backend.traversal_summary = dict(summary)
+        self.interrupt_png()
+        self.backend.traversal_summary['directories_visited'] = 0
+        state = read_json(self.output / 'scan-progress.json')
+        self.assertEqual(state['metadata_traversal'], summary)
+        with patch.object(self.backend, 'scan', side_effect=AssertionError('metadata repeated')):
+            report = resume_scan(self.output, backend=self.backend)
+        self.assertEqual(report['metadata_traversal'], summary)
+
     def test_changed_backend_and_corrupt_cursor_reject(self):
         self.interrupt_png()
         state = read_json(self.output / "scan-progress.json")
@@ -96,17 +123,16 @@ class ScanResumeTests(unittest.TestCase):
         backend = object.__new__(Tsk)
         backend.versions = {"fls": "fixture", "icat": "fixture"}
         visited = []
-        def listing(image, offset, sector, *, directories=False, inode=None, prefix="/"):
+        def listing(image, offset, sector, *, directories=False, inode=None, prefix="/", single_directory=False):
             from recovery_core.control import checkpoint
             checkpoint()  # Real child-process reads check cancellation before launch.
-            if directories:
-                return "roots" if inode is None else ""
             if inode is None:
-                return ""
+                return ''.join(f'0|/{name} (deleted)|{inode}-144-1|-/drwxrwxrwx|0|0|0|1|1|1|1\n'
+                               for inode, name in (("71", "first"), ("72", "second")))
+            self.assertTrue(single_directory)
             visited.append(inode)
             return body(prefix + "note.txt", inode=inode + "-128-1", size=5)
         backend._listing = listing
-        backend._directories = lambda value: [("71", "/first"), ("72", "/second")] if value == "roots" else []
         control = TaskControl()
         control.progress = lambda event: control.cancelled.set() if event["phase"] == "directories" and event["completed"] == 1 else None
         with task_scope(control), self.assertRaises(OperationCancelled):
@@ -116,3 +142,7 @@ class ScanResumeTests(unittest.TestCase):
         report = resume_scan(self.output, backend=backend)
         self.assertEqual(report["candidate_count"], 2)
         self.assertEqual(visited.count("71"), 1)
+        self.assertEqual(report['metadata_traversal'], dict(strategy='full_metadata', root_listing_completed=True,
+                         directories_discovered=2, directories_visited=2, directories_failed=0,
+                         directories_pending=0, budget_reached=False, complete=True))
+        self.assertEqual(read_json(self.output / 'scan-progress.json')['metadata_traversal'], report['metadata_traversal'])

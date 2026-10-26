@@ -1,5 +1,7 @@
 # 在 Windows 11 生成并验证 NTFS / exFAT 恢复样本
 
+本页维护隔离 VHD 工作流。2026-10-25 新增的专用物理 USB 工作流见 [USB 实盘验收](milestones/20-physical-usb-validation.md)，后续完整搜索见[目录遍历与 R4 验收](milestones/21-complete-directory-traversal.md)，仅适用于所有者明确允许清空的测试盘。
+
 样本生成状态：2026-09-14 已在管理员 Windows 11 会话中实际运行 VHD 生成、直接删除、Windows Shell 回收与清空，并用真实 TSK 对照删除前原件。直接删除阶段为 4/4，清空后的回收站目标为 4/4；较早直接删除的记录被后续操作复用，普通元数据扫描的组合阶段为 4/8，整轮保持 `incomplete`。当前 0.3.0rc1 的 277 项管理员自动测试全部通过，无跳过，见[扩展软件记录](milestones/11-extended-software.md)。材料只有合成 TXT 和 PNG；Office、真实拍摄照片、物理介质和系统盘行为仍需要后续验证。
 
 请使用当前源码或本轮重新构建的便携包。原始 0.2.0 发布包未包含新增入口、脚本兼容性、中文解码和导出目录权限修复；早先构建的 fixture-validation 本地包也需要更新。

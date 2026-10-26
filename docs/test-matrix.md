@@ -2,7 +2,7 @@
 
 本文对应 0.3.0rc2 及其后续源码更新。2026-10-24 的 optimized 重打包及其[验收证据](milestones/17-optimized-portable-package.md)保持冻结；随后新增的 [Office 内容扫描](milestones/18-office-content-recovery.md)纳入新的 [office 便携包](milestones/19-office-portable-package.md)。测试按“支持功能、异常输入、资源边界、取消续接、来源与输出保护、界面和交付”组织。用例通过、代码覆盖率、独立原件匹配率是三个不同指标；不能互相替代，也不代表所有可能输入和硬件状态都已穷尽。
 
-本轮源码最终回归为 470 项、468 通过、2 项符号链接权限跳过、0 失败/错误，行覆盖 91.19%、分支覆盖 83.55%；NTFS/exFAT 连续 Office 注入实验各 2/2 内容匹配。具体环境、首次失败、修复和范围限制统一记录在 [Office 验收说明](milestones/18-office-content-recovery.md)。
+2026-10-25 完整目录遍历修复后的管理员源码回归为 562 项全部通过、0 跳过/失败/错误，4,307 个参数子用例，行覆盖 91.93%、分支覆盖 84.70%。新增超过 2,000 目录后的末端恢复、别名防环、取消续扫预算保留及完整范围证据检查；结果见[目录遍历与 R4 验收](milestones/21-complete-directory-traversal.md)。此前 R3 的 535 项、4,177 个参数子用例及实盘证据保留在 [USB 验收说明](milestones/20-physical-usb-validation.md)。此前 527 项版本普通权限复跑为 525 通过、2 项符号链接权限跳过。此前 Office 轮次的 470 项回归和 NTFS/exFAT 连续注入实验各 2/2 内容匹配，仍保留在 [Office 验收说明](milestones/18-office-content-recovery.md)。
 
 ## 一条命令运行软件回归
 
@@ -36,6 +36,8 @@ New-Item -ItemType Directory -Force .\artifacts
 | --- | --- | --- |
 | 分区与文件系统 | raw/MBR/GPT/EBR、512/4096 扇区、CRC、分区边界、循环链、畸形启动区、exFAT checksum/FAT/位图/簇堆、拒绝 TexFAT | `test_desktop_core.py`、`test_exfat.py`、`test_input_boundaries.py` |
 | NTFS/exFAT 元数据 | 删除文件与目录、空文件、中文和长路径、重复记录、候选/目录预算、未知名称、受控提取 | `test_core.py`、`test_exfat.py`、`test_recycle_bin.py` |
+| 完整目录遍历 | 单次组合根列表、超过 2,000 目录的末端文件、现存目录桥接、真实/虚拟孤立目录、别名防环、精确/超预算、根/子目录失败、取消后队列与预算保留、旧断点及非法状态 | `test_metadata_traversal.py`、`test_scan_resume.py` |
+| exFAT 卷扫描范围 | 默认完整搜索及超时、可选可达目录遍历、虚拟目录排除、防环、三个预算、损坏记录、取消、镜像行为保持 | `test_exfat_directory_scan.py`、`test_desktop_scan_scope.py` |
 | 回收站与旧日志 | `$I/$R` 关联、索引缺失/损坏、日志页和记录验证、历史记录复用、已分配簇排除、缺口片段、伪造候选拒绝 | `test_recycle_bin.py`、`test_ntfs_log.py` |
 | PNG | 签名跨块、CRC、块顺序/尺寸、截断、已分配空间拒绝、读取与候选预算、内容变化、预览导出复核 | `test_carving.py` |
 | DOCX/XLSX 内容扫描 | ZIP/OPC 与 XML 校验、CRC/解压限制、伪造和截断归档、跨块签名、已分配区拒绝、候选预算、取消续扫、旧断点兼容、预览导出与短写 | `test_ooxml.py`、`test_office.py` |
@@ -60,6 +62,8 @@ New-Item -ItemType Directory -Force .\artifacts
 | CLI | 参数类型和范围、来源互斥、命令分派、失败/部分/取消退出码、验证必须匹配且完成、坏断点返回错误而非堆栈 | `test_extended_cli.py`、`test_cli_boundaries.py` |
 | Qt 状态与交互 | 筛选、数字排序、勾选和重置、工作线程信号/节流、取消和关闭、错误提示、预览、恢复报告、扫描/采集续接 | `test_desktop_ui.py`、`test_cancellation.py`、`test_runtime_boundaries.py` |
 | 测试与验收入口 | 失败/跳过/子用例的区别、无用例失败、setup 失败、PowerShell 编码/语法、超时清理、恢复率统计 | `test_windows_fixture.py`、`test_windows_validation.py`、`test_runtime_boundaries.py` |
+| USB 实盘验收工具 | 设备/分区身份、宿主机异盘与路径保护、所有权标记、独立样本、Office 输入拒绝、参考原件摘要、原生验收输入、仅按扫描原路径选择测试目录（含空文件）、超量/空集合/误选拒绝、范围警告和包内模块来源 | `test_usb_fixture.py`、`test_usb_recovery_validation.py` |
+| 文件系统变更保护 | NTFS/exFAT 双向切换、缺失/非法类型、恢复和预览提前拒绝、采集续接不读源且不改镜像/断点 | `test_volume_reformat.py` |
 
 ## 真实引擎、窗口与便携包
 
@@ -85,6 +89,6 @@ GitHub Actions 配置 Linux/Windows × Python 3.11/3.13 的矩阵，并上传每
 
 ## 仍需外部环境的验收
 
-真实故障盘的超时、掉电/物理拔盘、SSD TRIM 后残留、不同控制器和存储拓扑、真实 UAC 安全桌面取消、跨显示器 DPI 动态切换无法由当前文件样本证明。专用物理介质验收按用户安排暂缓。不支持的文件系统、加密解密和任意格式碎片恢复仍以[桌面说明](desktop-guide.md)的范围为准。
+真实故障盘的超时、掉电/物理拔盘、SSD TRIM 后残留、不同控制器和存储拓扑、真实 UAC 安全桌面取消、跨显示器 DPI 动态切换无法由当前文件样本证明。专用物理 USB 的直接删除恢复实验见 [实盘记录](milestones/20-physical-usb-validation.md)，不替代这些场景。不支持的文件系统、加密解密和任意格式碎片恢复仍以[桌面说明](desktop-guide.md)的范围为准。
 
 代码遗漏行/分支、以上环境缺口和无法完整恢复的样本分别保留在覆盖报告、本文和阶段验证报告中。测试全绿不表示这些缺口已消失。[当前续扫优化与回归结果](milestones/16-resume-lock-optimization.md) · [断点快照基准](milestones/15-checkpoint-snapshot-optimization.md) · [候选表和 JPEG 基准](milestones/14-candidate-memory-and-jpeg-optimization.md) · [此前 rc2 便携包验收](milestones/12-automated-coverage.md)

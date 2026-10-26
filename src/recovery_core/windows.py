@@ -120,6 +120,11 @@ def check_volume(expected: dict) -> dict:
     for key in ("guid", "size", "disk_numbers", "disk_ids", "sector_size"):
         if actual.get(key) != expected.get(key):
             raise RecoveryError("源磁盘的身份或布局已变化，请重新扫描。")
+    filesystem, current = expected.get("filesystem"), actual.get("filesystem")
+    if (not isinstance(filesystem, str) or filesystem.casefold() not in ("ntfs", "exfat")
+            or not isinstance(current, str) or current.casefold() not in ("ntfs", "exfat")
+            or filesystem.casefold() != current.casefold()):
+        raise RecoveryError("源卷文件系统已变化或记录不完整，请重新扫描或重新采集。")
     return actual
 
 

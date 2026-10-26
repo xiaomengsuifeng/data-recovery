@@ -137,12 +137,12 @@ class DesktopCoreTests(unittest.TestCase):
 
     def test_deleted_directories_traversed_once_even_with_cycle(self):
         backend = object.__new__(Tsk)
-        def listing(image, offset, sector_size, directories=False, inode=None, prefix='/'):
-            if directories:
+        def listing(image, offset, sector_size, directories=False, inode=None, prefix='/', single_directory=False):
+            if inode is None:
                 return '0|/Documents (deleted)|50-144-1|-/drwxrwxrwx|0|0|0|1|1|1|1\n'
-            if inode:
-                return '0|/Documents/a.txt (deleted)|55-128-1|-/rrwxrwxrwx|0|0|5|1|1|1|1\n'
-            return ''
+            self.assertTrue(single_directory)
+            return ('0|/Documents/a.txt (deleted)|55-128-1|-/rrwxrwxrwx|0|0|5|1|1|1|1\n'
+                    '0|/Documents/back (deleted)|50-144-1|-/drwxrwxrwx|0|0|0|1|1|1|1\n')
         backend._listing = listing
         rows, warnings = backend.scan(self.image, 0, 512)
         self.assertEqual([r['observed_path'] for r in rows], ['/Documents/a.txt'])

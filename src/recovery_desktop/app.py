@@ -121,8 +121,8 @@ class RecoveryWindow(QMainWindow):
                     min(830, available.height() - 48) if available else 830)
         self._build()
 
-    def backend(self):
-        return Tsk(self.tsk_bin, timeout=600)
+    def backend(self, *, exfat_directory_only=False, timeout=600):
+        return Tsk(self.tsk_bin, timeout=timeout, exfat_directory_only=exfat_directory_only)
 
     def _build(self):
         outer = QWidget()
@@ -211,6 +211,13 @@ class RecoveryWindow(QMainWindow):
         self.partition = QComboBox()
         self.partition.addItem("选择来源后，自动识别 NTFS / exFAT 分区", None)
         c.addWidget(self.partition)
+        self.exfat_full_scan = QCheckBox("exFAT 卷完整搜索孤立记录（较慢）")
+        self.exfat_full_scan.setChecked(True)
+        self.exfat_full_scan.setEnabled(False)
+        c.addWidget(self.exfat_full_scan)
+        self.exfat_scope_note = label("仅 exFAT 卷生效：完整搜索包含孤立记录，单步最多等待 60 分钟，可取消；"
+                                      "取消勾选后快速查找，仅检查可达目录中的删除记录。", "muted", True)
+        c.addWidget(self.exfat_scope_note)
         self.deep_png = QCheckBox("深度查找 PNG 图片（仅镜像）")
         self.deep_png.setToolTip("较慢；原名与目录未知。额外检查未分配空间中的连续 PNG，最大 256 MiB，可能与普通结果重复。")
         c.addWidget(self.deep_png)
@@ -457,6 +464,7 @@ class RecoveryWindow(QMainWindow):
         self.deep_log.setEnabled(not busy and self.mode.currentIndex() == 0)
         self.deep_jpeg.setEnabled(not busy and self.mode.currentIndex() == 0)
         self.deep_office.setEnabled(not busy and self.mode.currentIndex() == 0)
+        self.exfat_full_scan.setEnabled(not busy and self.mode.currentIndex() == 1)
         self.reassemble_jpeg.setEnabled(not busy and self.mode.currentIndex() == 0 and self.deep_jpeg.isChecked())
         self.scan_button.setEnabled(not busy and self.mode.currentIndex() != 2)
         if not busy:
@@ -514,6 +522,7 @@ class RecoveryWindow(QMainWindow):
         self.deep_log.setEnabled(not live)
         self.deep_jpeg.setEnabled(not live)
         self.deep_office.setEnabled(not live)
+        self.exfat_full_scan.setEnabled(self.mode.isEnabled() and self.mode.currentIndex() == 1)
         self.scan_button.setEnabled(self.mode.currentIndex() != 2)
         self.live_notice.setVisible(live)
         self.source_button.setText("刷新磁盘" if live else "选择镜像")
@@ -561,22 +570,32 @@ class RecoveryWindow(QMainWindow):
     def start_scan(self):
         choice = self.partition.currentData()
         work = self.workspace.text()
-        if not choice or not work or self.mode.currentIndex() == 2:
+        mode = self.mode.currentIndex()
+        if not choice or not work or mode == 2:
             self.show_error("请选择 NTFS / exFAT 来源和工作文件夹。整盘来源请先创建镜像。")
             return
-        source = VolumeSource(choice["mount"]) if self.mode.currentIndex() == 1 else Path(self.source_edit.text())
+        source = VolumeSource(choice["mount"]) if mode == 1 else Path(self.source_edit.text())
         destination = self.new_task_folder(work, "scan")
         offset = choice.get("offset", 0)
         sector = choice.get("sector_size", 512)
+        exfat = choice.get("filesystem", "").lower() == "exfat"
+        exfat_directory_only = mode == 1 and not self.exfat_full_scan.isChecked()
+        full_exfat_volume = mode == 1 and exfat and not exfat_directory_only
         deep_png = self.deep_png.isChecked()
         deep_log = self.deep_log.isChecked()
         deep_jpeg, reassemble = self.deep_jpeg.isChecked(), self.reassemble_jpeg.isChecked()
         deep_office = self.deep_office.isChecked()
-        if deep_log and choice.get("filesystem", "").lower() == "exfat":
+        if deep_log and exfat:
             self.show_error("exFAT 没有 NTFS 旧日志，请关闭旧日志选项。")
             return
         def operation():
-            return scan(source, destination, backend=self.backend(), offset=offset, sector_size=sector,
+            if exfat_directory_only:
+                backend = self.backend(exfat_directory_only=True)
+            elif full_exfat_volume:
+                backend = self.backend(timeout=3600)
+            else:
+                backend = self.backend()
+            return scan(source, destination, backend=backend, offset=offset, sector_size=sector,
                         max_candidates=100000, deep_png=deep_png, deep_log=deep_log,
                         deep_jpeg=deep_jpeg, reassemble_jpeg=reassemble, deep_office=deep_office)
         def loaded(report):

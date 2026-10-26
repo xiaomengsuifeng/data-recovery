@@ -6,11 +6,11 @@
 
 ## Windows 使用
 
-本轮交付包为 `ShiHui-0.3.0rc2-office-20261024-windows-x64.zip`，包含此前优化及 DOCX/XLSX 内容恢复，完整解压后双击 `Start-ShiHui.cmd`。便携包自带 Python、Qt 和 TSK，无需安装开发环境。直接读取设备需要管理员权限，软件、工作目录和输出需位于另一块物理磁盘。软件版本仍为 `0.3.0rc2`，旧包保留。[Office 增强包及验收说明](docs/milestones/19-office-portable-package.md)
+本轮交付包为 `ShiHui-0.3.0rc2-usb-r4-20261025-windows-x64.zip`，包含此前优化、DOCX/XLSX 内容恢复、源卷文件系统变更保护、exFAT 卷扫描范围选择及完整搜索的目录遍历修复，完整解压后双击 `Start-ShiHui.cmd`。便携包自带 Python、Qt 和 TSK，无需安装开发环境。直接读取设备需要管理员权限，软件、工作目录和输出需位于另一块物理磁盘。软件版本仍为 `0.3.0rc2`，旧包保留。[35,001 个目录的全范围验收与新包说明](docs/milestones/21-complete-directory-traversal.md)
 
-此前 rc2 扩展自动测试，修复坏区零填充短写和损坏扫描断点的错误处理。专用物理介质验收按用户安排暂缓。0.3.0rc2 为本地交付，尚未上传 GitHub Release；历史 0.2.0 包不含这些更新。GitHub 自动生成的 “Source code” 压缩包仅包含项目源码。
+此前 rc2 扩展自动测试，修复坏区零填充短写和损坏扫描断点的错误处理。当前新增经所有者明确允许清空的专用 USB 实盘验收入口，设备身份、独立原件与结果分别留证。0.3.0rc2 为本地交付，尚未上传 GitHub Release；历史 0.2.0 包不含这些更新。GitHub 自动生成的 “Source code” 压缩包仅包含项目源码。
 
-DOCX/XLSX 内容扫描可在名称记录丢失时查找仍完整、连续的普通 Office 文档；加密、宏和碎片文档不在本轮范围内。此前 optimized 包不含此能力，使用新 office 包。[Office 内容扫描与验收](docs/milestones/18-office-content-recovery.md)
+DOCX/XLSX 内容扫描可在名称记录丢失时查找仍完整、连续的普通 Office 文档；加密、宏和碎片文档不在本轮范围内。此前 optimized 包不含此能力，office 和后续 USB 包包含此能力。[Office 内容扫描与验收](docs/milestones/18-office-content-recovery.md)
 
 - [桌面使用说明、支持范围和常见问题](docs/desktop-guide.md)
 - [自动测试范围、运行命令与覆盖报告](docs/test-matrix.md)
@@ -60,7 +60,7 @@ PYTHONPATH=src .venv/bin/python -B -m recovery_desktop --tsk-bin /path/to/tsk/bi
 - 只读采集支持文件、Windows 卷和整盘，先读取正常区域，再缩小失败区域并有限重试；记录坏区、取消和续采进度。镜像扫描保存元数据目录队列及 PNG/JPEG/Office 块进度，可继续中断任务。
 - 暂不支持 FAT12/16/32、TexFAT、APFS、任意格式的碎片重组、BitLocker/EFS 解密、硬件维修和 TRIM 逆转。
 - 镜像模式在关键操作前后比较完整 SHA-256；真实卷只能核对设备身份，Windows 可能继续改变卷内容。
-- 清空回收站、追加写入和只读虚拟卷的直接访问已完成隔离 VHD 实测；软件故障分支有自动回归。可写物理介质、物理拔盘、真实 UAC 取消及跨显示器 DPI 切换仍待外部环境验收。
+- 清空回收站、追加写入和只读虚拟卷的直接访问已完成隔离 VHD 实测；专用 USB 的直接删除实验单独记录于 [实盘验收](docs/milestones/20-physical-usb-validation.md)。物理拔盘、真实 UAC 取消及跨显示器 DPI 切换仍待外部环境验收。
 
 ## 产品与调研
 

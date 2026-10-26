@@ -7,7 +7,7 @@ from recovery_core.windows import validate_volume_rows, check_volume, ensure_saf
 class WindowsContractTests(unittest.TestCase):
     def row(self):
         return dict(kind='windows_volume', mount='E:\\', path='\\\\.\\E:', guid='volume-id', size=102400,
-                    disk_numbers=[2], disk_ids=['disk-2'], sector_size=512)
+                    disk_numbers=[2], disk_ids=['disk-2'], sector_size=512, filesystem='NTFS')
 
     def test_windows_identity_is_not_content_hash_verification(self):
         record=self.row()

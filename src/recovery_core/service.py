@@ -179,6 +179,9 @@ def _continue_scan_locked(directory, state, backend):
     try:
         def metadata():
             candidates, warnings = backend.scan(image, offset, sector_size)
+            traversal = getattr(backend, "traversal_summary", None)
+            if traversal is not None:
+                state["metadata_traversal"] = dict(traversal)
             if len(candidates) > maximum:
                 raise RecoveryError(f"More than {maximum} candidates; increase --max-candidates explicitly.")
             for candidate in candidates:
@@ -236,6 +239,8 @@ def _continue_scan_locked(directory, state, backend):
                 "JPEG reconstruction is bounded and uncertain; unsupported fragmentation is not silently declared recovered.",
                 "NTFS log evidence is format-dependent; missing ranges remain explicit fragments.",
                 "No EFS/BitLocker decryption, overwritten-byte recovery, or TRIM reversal is provided."]}
+        if "metadata_traversal" in state:
+            report["metadata_traversal"] = state["metadata_traversal"]
         if identity.get("kind") == "windows_volume":
             report["limitations"].append("Live volume identity is checked, but the OS may change its contents during recovery.")
         atomic_json(directory / "session.json", report, exclusive=True)

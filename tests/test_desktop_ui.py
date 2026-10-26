@@ -49,8 +49,8 @@ class DesktopUITests(unittest.TestCase):
         self.app.processEvents()
         self.tmp.cleanup()
 
-    def wait_task(self):
-        deadline = time.monotonic() + 10
+    def wait_task(self, timeout=10):
+        deadline = time.monotonic() + timeout
         while self.window.worker is not None and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(.01)
@@ -354,7 +354,11 @@ class DesktopUITests(unittest.TestCase):
         self.assertEqual(self.window.pages.currentIndex(), 3)
         self.assertIn('pending', self.window.acquisition_text.toPlainText())
         self.window.retry_acquisition()
-        self.wait_task()
+        # Each remaining block starts a real child with its own read timeout.
+        # Allow that bounded healthy-read budget plus UI delivery time under load.
+        block_bytes = report['options']['block_bytes']
+        pending_reads = (report['pending_bytes'] + block_bytes - 1) // block_bytes
+        self.wait_task(timeout=pending_reads * report['options']['timeout'] + 10)
         self.assertFalse(self.errors)
         self.assertEqual(self.window.last_acquisition['status'], 'completed')
         self.assertEqual((self.window.last_acquisition['good_bytes'], self.window.last_acquisition['pending_bytes'],

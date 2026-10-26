@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 from .common import RecoveryError
@@ -22,6 +23,12 @@ ATTRIBUTE_ID = re.compile(r"^[0-9]+-128-[0-9]+$")
 REGULAR_BODY_MODE = re.compile(r"^[r-]/r[rwxstST-]{9}$")
 STDERR_LIMIT = 1024 * 1024
 PIPE_CHUNK_BYTES = 64 * 1024
+EXFAT_DIRECTORY_LIMIT = 2000
+EXFAT_DIRECTORY_QUEUE_LIMIT = 100000
+EXFAT_DIRECTORY_CANDIDATE_LIMIT = 100000
+METADATA_DIRECTORY_LIMIT = 100000
+METADATA_CANDIDATE_LIMIT = 100000
+METADATA_WARNING_LIMIT = 100000
 
 
 def _output_encoding() -> str:
@@ -135,6 +142,7 @@ def parse_body(text: str, filesystem: str = "ntfs") -> tuple[list[dict], list[st
     candidates, warnings = [], []
     seen = set()
     for number, line in enumerate(text.splitlines(), 1):
+        checkpoint()
         if not line:
             continue
         try:
@@ -180,7 +188,11 @@ def parse_body(text: str, filesystem: str = "ntfs") -> tuple[list[dict], list[st
 
 
 class Tsk:
-    def __init__(self, binary_directory: Path | None = None, timeout: float = 120):
+    def __init__(self, binary_directory: Path | None = None, timeout: float = 120, *,
+                 exfat_directory_only: bool = False):
+        if type(exfat_directory_only) is not bool:
+            raise RecoveryError("Invalid exFAT directory scan option.")
+        self.exfat_directory_only = exfat_directory_only
         self.timeout = timeout
         self.executables = {}
         self.versions = {}
@@ -205,15 +217,22 @@ class Tsk:
                 "-o", str(offset)]
 
     def _listing(self, image: Path, offset: int, sector_size: int, *, directories=False,
-                 inode: str | None = None, prefix="/") -> str:
+                 inode: str | None = None, prefix="/", single_directory=False) -> str:
         command = self.command("fls", image, offset, sector_size)
-        command += ["-r", "-d", "-D" if directories else "-F", "-m", prefix, str(image)]
+        if not single_directory:
+            command += ["-r", "-d"]
+            if directories is not None:
+                command += ["-D" if directories else "-F"]
+        command += ["-m", prefix, str(image)]
         if inode is not None:
             if not re.fullmatch(r"[0-9]+", inode):
                 raise RecoveryError("Invalid directory record.")
             command.append(inode)
         with io.BytesIO() as output:
-            run_bounded(command, output, limit=32 * 1024 * 1024, timeout=self.timeout)
+            # A combined recursive listing replaces two separately bounded
+            # file/directory listings. Keep their aggregate output allowance.
+            limit = (64 if directories is None and not single_directory else 32) * 1024 * 1024
+            run_bounded(command, output, limit=limit, timeout=self.timeout)
             output.seek(0)
             encoding = _output_encoding()
             try:
@@ -223,73 +242,234 @@ class Tsk:
         return text
 
     def scan(self, image: Path, offset: int, sector_size: int) -> tuple[list[dict], list[str]]:
+        self.traversal_summary = None
         filesystem = identify(image, offset, sector_size)
         progress("scan", message="查找已删除的文件记录")
+        if (filesystem == "exfat" and getattr(self, "exfat_directory_only", False)
+                and re.fullmatch(r"\\\\\.\\[A-Za-z]:", str(image))):
+            return self._scan_exfat_directories(image, offset, sector_size)
         saved = partial()
-        if saved is None:
-            candidates, warnings = parse_body(self._listing(image, offset, sector_size), filesystem)
-            queue = self._directories(self._listing(image, offset, sector_size, directories=True))
-            visited = set()
-        else:
-            candidates, warnings, queue = saved["candidates"], saved["warnings"], saved["queue"]
+        candidates, warnings, visited, pending, discovered = [], [], set(), deque(), set()
+        failed = 0
+        budget_reached = root_listing_completed = False
+        if saved is not None:
+            budget_reached, root_listing_completed = self._validate_traversal_checkpoint(saved, filesystem)
+            candidates, warnings = saved["candidates"], saved["warnings"]
             visited = set(saved["visited"])
-            if (not isinstance(candidates, list) or len(candidates) > 100000 or len(visited) > 2000
-                    or not isinstance(queue, list) or len(queue) > 100000
-                    or any(not isinstance(i, str) or not re.fullmatch(r"[0-9]+", i) for i in visited)
-                    or any(not isinstance(p, list) or len(p) != 2 or not isinstance(p[0], str)
-                           or not re.fullmatch(r"[0-9]+", p[0]) or not isinstance(p[1], str) for p in queue)):
+            discovered.update(visited)
+            failed = saved.get("failed", sum(w.startswith("Deleted directory ")
+                                              and "could not be fully traversed:" in w for w in warnings))
+            for inode, path in saved["queue"]:
+                if inode not in discovered:
+                    discovered.add(inode)
+                    pending.append((inode, path))
+            if len(discovered) > METADATA_DIRECTORY_LIMIT:
                 raise RecoveryError("Invalid directory traversal checkpoint.")
-        def save():
-            save_partial(dict(candidates=candidates, warnings=warnings, queue=queue, visited=sorted(visited)))
-        save()
         known = {(item["inode"], item["observed_path"]) for item in candidates}
-        while queue and len(visited) < 2000:
-            checkpoint()
-            inode, path = queue[0]
-            if inode in visited:
-                queue.pop(0)
-                continue
-            progress("directories", len(visited), 0, path)
-            try:
-                listing = self._listing(image, offset, sector_size, inode=inode, prefix=path.rstrip("/") + "/")
-                children, notices = parse_body(listing, filesystem)
+
+        def add_listing(listing):
+            nonlocal budget_reached
+            for item, directory, notices in self._metadata_records(listing, filesystem):
+                if len(warnings) + len(notices) > METADATA_WARNING_LIMIT:
+                    raise RecoveryError("Metadata diagnostics exceeded the configured size limit.")
                 warnings.extend(notices)
-                for item in children:
+                if item:
                     key = item["inode"], item["observed_path"]
                     if key not in known:
+                        if len(candidates) >= METADATA_CANDIDATE_LIMIT:
+                            budget_reached = True
+                            warnings.append("Candidate limit reached during directory traversal; some records remain unprocessed.")
+                            return False
                         known.add(key)
                         candidates.append(item)
-                queue.extend(self._directories(self._listing(image, offset, sector_size, directories=True,
-                                                              inode=inode, prefix=path.rstrip("/") + "/")))
-                if len(candidates) > 100000:
-                    return candidates, warnings + ["Candidate limit reached during directory traversal."]
-            except RecoveryError as exc:
+                if directory and directory[0] not in discovered:
+                    if len(discovered) >= METADATA_DIRECTORY_LIMIT:
+                        budget_reached = True
+                        warnings.append(f"Directory traversal reached its {METADATA_DIRECTORY_LIMIT:,}-unique-record budget; some paths remain unvisited.")
+                        return False
+                    discovered.add(directory[0])
+                    pending.append(directory)
+            return True
+
+        def save():
+            # Persist only completed directories. Cancellation during a listing
+            # leaves its original queue entry available to a later image resume.
+            if not re.fullmatch(r"\\\\\.\\[A-Za-z]:", str(image)):
+                save_partial(dict(candidates=candidates, warnings=warnings,
+                                  queue=[list(item) for item in pending], visited=sorted(visited), failed=failed,
+                                  budget_reached=budget_reached, root_listing_completed=root_listing_completed))
+
+        if saved is None:
+            # Retain TSK's whole-volume orphan search, but perform it only once.
+            # Completion means every root output record was processed, not just
+            # that fls exited successfully. A budget stop can leave an unseen tail.
+            root_listing_completed = add_listing(self._listing(image, offset, sector_size, directories=None))
+        save()
+        while pending and not budget_reached:
+            checkpoint()
+            inode, path = pending[0]
+            progress("directories", len(visited), len(discovered), path)
+            try:
+                # All entries are needed here: an allocated child directory can
+                # connect a deleted parent to more deleted files. No recursion
+                # avoids repeatedly searching already-discovered subtrees.
+                listing = self._listing(image, offset, sector_size, inode=inode,
+                                        prefix=path.rstrip("/") + "/", single_directory=True)
+                add_listing(listing)
+            except (RecoveryError, OSError) as exc:
+                failed += 1
+                if len(warnings) >= METADATA_WARNING_LIMIT:
+                    raise RecoveryError("Metadata diagnostics exceeded the configured size limit.") from exc
                 warnings.append(f"Deleted directory {inode} could not be fully traversed: {exc}")
+            if budget_reached:
+                save()
+                break
             visited.add(inode)
-            queue.pop(0)
+            pending.popleft()
             save()
-        if queue:
-            warnings.append("Deleted directory traversal reached its 2,000-record limit; some paths remain unvisited.")
+        self.traversal_summary = {
+            "strategy": "full_metadata", "root_listing_completed": root_listing_completed,
+            "directories_discovered": len(discovered), "directories_visited": len(visited),
+            "directories_failed": failed, "directories_pending": len(pending),
+            "budget_reached": budget_reached,
+            "complete": root_listing_completed and not pending and not failed and not budget_reached,
+        }
+        progress("directories", len(visited), len(discovered),
+                 "已发现目录遍历完成" if self.traversal_summary["complete"] else "目录遍历存在未完成范围")
         return candidates, warnings
 
     @staticmethod
-    def _directories(text: str) -> list[tuple[str, str]]:
-        found = []
-        for line in text.splitlines():
+    def _validate_traversal_checkpoint(saved, filesystem):
+        """Validate checkpoint contents and recover conservative completion state."""
+        fields = {"candidates", "warnings", "queue", "visited"}
+        state_fields = {"failed", "budget_reached", "root_listing_completed"}
+        if (not isinstance(saved, dict) or set(saved) not in (fields, fields | {"failed"}, fields | state_fields)
+                or any(not isinstance(saved[key], list) for key in fields)
+                or len(saved["candidates"]) > METADATA_CANDIDATE_LIMIT
+                or len(saved["queue"]) > METADATA_DIRECTORY_LIMIT
+                or len(saved["visited"]) > METADATA_DIRECTORY_LIMIT
+                or len(saved["warnings"]) > METADATA_WARNING_LIMIT
+                or any(not isinstance(w, str) for w in saved["warnings"])
+                or any(not isinstance(i, str) or not re.fullmatch(r"[0-9]{1,20}", i) for i in saved["visited"])
+                or any(not isinstance(p, list) or len(p) != 2 or not isinstance(p[0], str)
+                       or not re.fullmatch(r"[0-9]{1,20}", p[0]) or not isinstance(p[1], str)
+                       or not p[1].startswith("/") or any(ord(c) < 32 or c in ":\\" for c in p[1])
+                       or any(part in (".", "..") for part in p[1].split("/")) for p in saved["queue"])
+                or type(saved.get("failed", 0)) is not int
+                or not 0 <= saved.get("failed", 0) <= len(saved["visited"])
+                or ("budget_reached" in saved and
+                    (type(saved["budget_reached"]) is not bool
+                     or type(saved["root_listing_completed"]) is not bool))):
+            raise RecoveryError("Invalid directory traversal checkpoint.")
+        pattern = ATTRIBUTE_ID if filesystem == "ntfs" else re.compile(r"[0-9]{1,20}")
+        for item in saved["candidates"]:
+            if (not isinstance(item, dict) or not isinstance(item.get("inode"), str)
+                    or not pattern.fullmatch(item["inode"])
+                    or not isinstance(item.get("observed_path"), str) or not item["observed_path"]
+                    or type(item.get("size")) is not int or not 0 <= item["size"] < 1 << 63
+                    or item.get("kind") != "file"):
+                raise RecoveryError("Invalid directory traversal checkpoint candidate.")
+        budget_warning = any(
+            w.startswith(("Candidate limit reached during directory traversal",
+                          "Directory traversal reached its "))
+            or w == "Deleted directory traversal reached its 2,000-record limit; some paths remain unvisited."
+            for w in saved["warnings"])
+        if "budget_reached" in saved:
+            budget_reached = saved["budget_reached"]
+            root_listing_completed = saved["root_listing_completed"]
+            if (not budget_reached and (not root_listing_completed or budget_warning)):
+                raise RecoveryError("Inconsistent directory traversal checkpoint state.")
+            return budget_reached, root_listing_completed
+        # Legacy checkpoints without a limit warning were saved after root
+        # processing. A recorded limit gives no proof that its tail was parsed.
+        return budget_warning, not budget_warning
+
+    @staticmethod
+    def _metadata_records(text, filesystem):
+        """Validate combined body records before classifying real directories."""
+        for number, line in enumerate(text.splitlines(), 1):
+            checkpoint()
+            if not line:
+                continue
+            children, notices = parse_body(line, filesystem)
+            if children:
+                yield children[0], None, notices
+                continue
+            _, rest = line.split("|", 1)
+            name, inode, mode, *_ = rest.rsplit("|", 9)
+            deleted, reallocated = name.endswith(" (deleted)"), name.endswith(" (deleted-realloc)")
+            path = name[:-len(" (deleted)")] if deleted else name
+            valid_inode = re.fullmatch(r"[0-9]{1,20}(?:-144-[0-9]+)?" if filesystem == "ntfs"
+                                      else r"[0-9]{1,20}", inode)
+            if not reallocated and re.fullmatch(r"[d-]/d[rwxstST-]{9}", mode):
+                if (valid_inode and path.startswith("/")
+                        and not any(ord(c) < 32 or c in ":\\" for c in path)
+                        and not any(p in (".", "..") for p in path.split("/"))):
+                    yield None, (inode.split("-")[0], path), []
+                else:
+                    yield None, None, [f"Skipped unsafe or unsupported directory at body line {number}."]
+            elif deleted or reallocated:
+                yield None, None, notices
+
+    def _scan_exfat_directories(self, image: Path, offset: int, sector_size: int) -> tuple[list[dict], list[str]]:
+        """Explicit live-volume scope; do not enter TSK's virtual orphan directory."""
+        candidates, known = [], set()
+        warnings = ["快速扫描范围仅包含可达目录，未做全卷孤立记录搜索；可选择完整搜索，或先采集镜像再扫描。"]
+        pending = deque([("2", "/")])  # TSK's exFAT root inode.
+        discovered, visited = {"2"}, set()
+        while pending:
+            checkpoint()
+            if len(visited) >= EXFAT_DIRECTORY_LIMIT:
+                warnings.append(f"快速扫描达到 {EXFAT_DIRECTORY_LIMIT:,} 个目录的上限，部分目录尚未扫描。")
+                break
+            inode, prefix = pending.popleft()
+            progress("directories", len(visited), 0, prefix)
             try:
-                _, rest = line.split("|", 1)
-                name, inode, mode, *_ = rest.rsplit("|", 9)
-            except ValueError:
-                continue
-            if not name.endswith(" (deleted)") or not re.fullmatch(r"[d-]/d[rwxstST-]{9}", mode):
-                continue
-            if not re.fullmatch(r"[0-9]+(?:-144-[0-9]+)?", inode):
-                continue
-            path = name[:-len(" (deleted)")]
-            if any(ord(c) < 32 for c in path) or any(p in (".", "..") for p in path.split("/")):
-                continue
-            found.append((inode.split("-")[0], path))
-        return found
+                listing = self._listing(image, offset, sector_size, inode=inode, prefix=prefix,
+                                        single_directory=True)
+                for line in listing.splitlines():
+                    checkpoint()
+                    if not line:
+                        continue
+                    # Validate every body record, including allocated entries;
+                    # only parse_body can create deleted-file candidates.
+                    children, notices = parse_body(line, "exfat")
+                    for item in children:
+                        key = item["inode"], item["observed_path"]
+                        if key in known:
+                            continue
+                        if len(candidates) >= EXFAT_DIRECTORY_CANDIDATE_LIMIT:
+                            warnings.append(f"快速扫描达到 {EXFAT_DIRECTORY_CANDIDATE_LIMIT:,} 个候选的上限，部分目录项尚未处理。")
+                            return candidates, warnings
+                        known.add(key)
+                        candidates.append(item)
+                    if children:
+                        continue
+                    _, rest = line.split("|", 1)
+                    name, child_inode, mode, *_ = rest.rsplit("|", 9)
+                    deleted = name.endswith(" (deleted)")
+                    reallocated = name.endswith(" (deleted-realloc)")
+                    path = name[:-len(" (deleted)")] if deleted else name
+                    if (not reallocated and re.fullmatch(r"[d-]/d[rwxstST-]{9}", mode)
+                            and re.fullmatch(r"[0-9]{1,20}", child_inode)
+                            and path.startswith(prefix) and path != prefix
+                            and not any(ord(c) < 32 or c in ":\\" for c in path)
+                            and not any(p in (".", "..") for p in path.split("/"))):
+                        if child_inode in discovered:
+                            continue
+                        if len(pending) >= EXFAT_DIRECTORY_QUEUE_LIMIT:
+                            warnings.append(f"快速扫描达到 {EXFAT_DIRECTORY_QUEUE_LIMIT:,} 个待处理目录的上限，部分目录尚未扫描。")
+                            return candidates, warnings
+                        discovered.add(child_inode)
+                        pending.append((child_inode, path.rstrip("/") + "/"))
+                    elif deleted or reallocated:
+                        warnings.extend(notices)
+            except (RecoveryError, OSError) as exc:
+                if inode == "2":
+                    raise
+                warnings.append(f"目录 {prefix}（记录 {inode}）未能完整扫描：{exc}")
+            visited.add(inode)
+        return candidates, warnings
 
     def extract(self, image: Path, offset: int, sector_size: int, inode: str,
                 output, limit: int) -> None:
