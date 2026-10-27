@@ -14,6 +14,7 @@ from pathlib import Path
 from .common import RecoveryError
 from .control import checkpoint, progress
 from .carving import geometry, allocation_bitmap, free_runs, _unallocated
+from .filesystems import identify
 from .journal import partial, save_partial
 
 SIGNATURE = b"\xff\xd8\xff"
@@ -464,6 +465,7 @@ def scan_jpeg(image: Path, offset: int, sector_size: int, *, backend, max_candid
                 save_partial(dict(candidates=candidates, cursor=position, checks=checks,
                                   ambiguous=ambiguous, limited=limited, budget=budget))
     return candidates, dict(status="completed", format="jpeg", candidate_count=len(candidates),
+        scope=identify(image, offset, sector_size) + "_unallocated_clusters",
         reconstructed_count=sum(c["carving"]["reconstructed"] for c in candidates), signature_checks=checks,
         ambiguous_headers=ambiguous, limited_searches=limited, max_file_bytes=MAX_BYTES,
         reconstruction_scope="baseline JPEG; ordered free extents or bounded two-fragment search; content remains unverified")

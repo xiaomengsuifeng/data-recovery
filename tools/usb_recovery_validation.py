@@ -52,7 +52,7 @@ def validate_plan(plan):
     require(isinstance(fixture, str) and bool(re.fullmatch('[0-9a-f]{32}', fixture)),
             'Invalid fixture ID.')
     require(plan.get('marker') == '.recovery-usb-' + fixture, 'Invalid ownership marker name.')
-    require(plan.get('filesystem') in ('NTFS', 'exFAT'), 'Unsupported fixture filesystem.')
+    require(plan.get('filesystem') in ('NTFS', 'exFAT', 'FAT32'), 'Unsupported fixture filesystem.')
     require(type(plan.get('target_count')) is int and 2 <= plan['target_count'] <= 100000,
             'Invalid independent target count.')
     source, guard = plan.get('source'), plan.get('disk_guard')
@@ -146,11 +146,20 @@ def check_live_source(plan):
     return {'volume': actual, 'disk': disk, 'marker_verified': True}
 
 
-def fixture_candidate_rows(candidates):
-    """Use only discovered original paths, without consulting independent data."""
+def fixture_candidate_rows(candidates, *, filesystem=None):
+    """Use discovered directory evidence without consulting independent data.
+
+    FAT32's explicitly incomplete names remain unknown. Their observed paths
+    establish fixture membership only, never original names or successful
+    recovery. Every selected file is verified independently after export.
+    """
     rows = []
     for row, item in enumerate(candidates):
         name = item.get('original_path')
+        if (filesystem == 'FAT32' and name is None
+                and item.get('recovery_method') == 'fat32_metadata'
+                and item.get('path_evidence') == 'fat32_name_incomplete'):
+            name = item.get('observed_path')
         if item.get('kind') != 'file' or not isinstance(name, str) or not name.startswith('/Samples/'):
             continue
         parts = name[1:].split('/')
@@ -161,14 +170,14 @@ def fixture_candidate_rows(candidates):
     return rows
 
 
-def select_fixture_candidates(model, target_count, record):
+def select_fixture_candidates(model, target_count, record, *, filesystem=None):
     """Select every discovered /Samples/ file, including empty files, or fail."""
     record.update(candidate_count=len(model.items), selection_scope='fixture_directory',
                   eligible_count=0, selected_count=0)
     model.clear_checked()
-    rows = fixture_candidate_rows(model.items)
+    rows = fixture_candidate_rows(model.items, filesystem=filesystem)
     record['eligible_count'] = len(rows)
-    require(rows, 'No discovered file candidates have an original path under /Samples/.')
+    require(rows, 'No discovered file candidates have eligible directory evidence under /Samples/.')
     require(len(rows) <= target_count,
             f'Discovered fixture candidates ({len(rows)}) exceed the planned target count ({target_count}); '
             'refusing to discard candidates or choose by independent content.')
@@ -216,6 +225,10 @@ def verify_originals(plan):
     files = manifest.get('files')
     require(isinstance(files, list) and len(files) == plan['target_count'],
             'Independent manifest count differs from the plan.')
+    fat32 = plan['filesystem'] == 'FAT32'
+    if fat32:
+        require(manifest.get('fixture_profile') == 'fat32-deletion-v1',
+                'FAT32 acceptance requires the independent FAT32 fixture profile.')
     seen, originals = set(), []
     for item in files:
         require(isinstance(item, dict), 'Invalid independent original record.')
@@ -239,8 +252,62 @@ def verify_originals(plan):
                 (after.st_size, after.st_mtime_ns, after.st_ino), 'Original changed during verification.')
         require(after.st_size == item['size'] and digest == item['sha256'],
                 'Independent original differs from its manifest: ' + name)
-        originals.append({'original_path': name, 'size': after.st_size, 'sha256': digest})
+        original_record = {'original_path': name, 'size': after.st_size, 'sha256': digest}
+        if fat32:
+            expectation = 'unknown_short_initial' if name == '/Samples/SHORT.TXT' else 'original_path'
+            require(item.get('path_expectation') == expectation, 'Invalid independent FAT32 path expectation.')
+            original_record['path_expectation'] = expectation
+        originals.append(original_record)
+    if fat32:
+        require('/samples/short.txt' in seen, 'The FAT32 short-name target is missing.')
+        large = next((item for item in originals if item['original_path'] == '/Samples/large-independent-64MiB.bin'), None)
+        require(large is not None and large['size'] == 64 * 1024 * 1024,
+                'The independent FAT32 64 MiB target is missing or has the wrong size.')
     return {'manifest_sha256': sha256_file(reference), 'originals': originals}
+
+
+def record_verification(record, plan, verification, saved):
+    """Keep exact-byte and exact-name rates, including the known FAT32 loss."""
+    for key in ('total_targets', 'exact_content_matches', 'correct_paths', 'correct_filenames', 'correct_directories'):
+        record[key] = verification[key]
+    record['all_original_paths_verified'] = verification['all_targets_verified']
+    record['all_content_verified'] = (verification['total_targets'] == plan['target_count']
+                                      and verification['exact_content_matches'] == plan['target_count'])
+    require(verification['total_targets'] == plan['target_count']
+            and record['all_content_verified'] and verification['recovery_completed'],
+            'Some independent USB targets lack exact bytes; see verification.json.')
+    if plan['filesystem'] != 'FAT32':
+        require(verification['all_targets_verified'],
+                'Some independent USB targets lack original paths; see verification.json.')
+        return
+    originals = {item['original_path']: item for item in record['independent_originals']['originals']}
+    results = {item['candidate_id']: item for item in saved['results']}
+    record['unknown_short_names'] = []
+    known_names = 0
+    for target in verification['targets']:
+        original = originals.get(target['original_path'])
+        require(original is not None, 'FAT32 verification target is not an independent original.')
+        result = results.get(target['matched_candidate_id'])
+        require(result is not None and result.get('recovery_method') == 'fat32_metadata',
+                'FAT32 content was not exported from its metadata candidate.')
+        if original['path_expectation'] == 'original_path':
+            require(target['path_matches'] and result.get('path_evidence') == 'fat32_directory_entry_unverified',
+                    'FAT32 long-name target lacks its independently verified original path: ' + target['original_path'])
+            known_names += 1
+        else:
+            observed = result.get('observed_path')
+            require(result.get('original_path') is None and target['reported_original_path'] is None
+                    and result.get('path_evidence') == 'fat32_name_incomplete'
+                    and isinstance(observed, str) and observed.casefold() == '/samples/_hort.txt',
+                    'FAT32 short-name evidence was guessed, lost, or inconsistent.')
+            record['unknown_short_names'].append({
+                'independent_original_path': original['original_path'], 'candidate_id': result['candidate_id'],
+                'observed_path': observed, 'reported_original_path': None, 'content_matches': target['content_matches']})
+    require(len(record['unknown_short_names']) == 1 and known_names + 1 == plan['target_count']
+            and verification['correct_paths'] == known_names,
+            'FAT32 name-evidence coverage differs from its independent fixture profile.')
+    record['independently_verified_long_paths'] = known_names
+    record['all_expected_name_evidence_verified'] = True
 
 
 def expect_rejected(operation, forbidden):
@@ -328,7 +395,7 @@ def run_desktop(plan, output, tsk_bin, record, installed=False, exfat_scan_scope
         # Restrict preview to the same discovered fixture set used for export.
         index = next((i for i, item in enumerate(window.model.items)
                       if item['id'] in eligible_ids and item['size'] > 0
-                      and Path(item['original_path']).suffix.lower() == suffix), None)
+                      and Path(item['original_path'] or item.get('observed_path') or '').suffix.lower() == suffix), None)
         require(index is not None, 'No discovered ' + suffix + ' candidate available for preview.')
         window.search.clear()
         window.kind.setCurrentIndex(0)
@@ -357,11 +424,15 @@ def run_desktop(plan, output, tsk_bin, record, installed=False, exfat_scan_scope
                 'Image-only options remained enabled for a live volume.')
         record['image_only_options_disabled'] = [
             'deep_png', 'deep_log', 'deep_jpeg', 'reassemble_jpeg', 'deep_office']
-        require(window.exfat_full_scan.isEnabled(), 'Live-volume scan scope is unavailable.')
-        window.exfat_full_scan.setChecked(exfat_scan_scope == 'full')
-        record['scan_scope'] = (('full_metadata' if exfat_scan_scope == 'full' else 'reachable_directories')
-                                if plan['filesystem'] == 'exFAT' else 'ntfs_metadata')
-        record['scan_wait_budget_seconds'] = 7320 if record['scan_scope'] == 'full_metadata' else 600
+        if plan['filesystem'] == 'FAT32':
+            require(not window.exfat_full_scan.isEnabled(), 'exFAT-only scope remained enabled for FAT32.')
+            record['scan_scope'] = 'fat32_metadata'
+        else:
+            require(window.exfat_full_scan.isEnabled(), 'Live-volume scan scope is unavailable.')
+            window.exfat_full_scan.setChecked(exfat_scan_scope == 'full')
+            record['scan_scope'] = (('full_metadata' if exfat_scan_scope == 'full' else 'reachable_directories')
+                                    if plan['filesystem'] == 'exFAT' else 'ntfs_metadata')
+        record['scan_wait_budget_seconds'] = 7320 if record['scan_scope'] in ('full_metadata', 'fat32_metadata') else 600
         screenshot('01-volume-source.png', window.scan_button)
         record['source_before_scan'] = check_live_source(plan)
         forbidden = Path(identity['mount']) / ('recovery-rejected-' + plan['fixture_id'])
@@ -381,7 +452,7 @@ def run_desktop(plan, output, tsk_bin, record, installed=False, exfat_scan_scope
         require(all(window.report['source'].get(k) == identity[k] for k in
                     ('kind', 'path', 'guid', 'disk_numbers', 'disk_ids', 'size', 'sector_size')),
                 'Desktop scan source differs from the guarded volume.')
-        eligible_ids = select_fixture_candidates(window.model, plan['target_count'], record)
+        eligible_ids = select_fixture_candidates(window.model, plan['target_count'], record, filesystem=plan['filesystem'])
         previews = {}
         for suffix, kind in (('.txt', 'text'), ('.png', 'image')):
             previews[kind] = preview_type(suffix)
@@ -395,7 +466,7 @@ def run_desktop(plan, output, tsk_bin, record, installed=False, exfat_scan_scope
         window.search.clear()
         window.kind.setCurrentIndex(0)
         app.processEvents()
-        require(select_fixture_candidates(window.model, plan['target_count'], record) == eligible_ids,
+        require(select_fixture_candidates(window.model, plan['target_count'], record, filesystem=plan['filesystem']) == eligible_ids,
                 'Discovered fixture candidates changed before export.')
         window.export_to(output, sorted(window.model.checked))
         wait()
@@ -409,14 +480,13 @@ def run_desktop(plan, output, tsk_bin, record, installed=False, exfat_scan_scope
         record['independent_originals'] = verify_originals(plan)
         verification = verify(window.last_output, Path(plan['reference_manifest']))
         write_json(output / 'verification.json', verification)
-        for key in ('total_targets', 'exact_content_matches', 'correct_paths', 'correct_filenames', 'correct_directories'):
-            record[key] = verification[key]
+        record_verification(record, plan, verification, saved)
         screenshot('03-exported.png', window.back_results)
         session = window.session
         window.go_home()
         window.load_report(session, read_json(session / 'session.json'))
         app.processEvents()
-        require(select_fixture_candidates(window.model, plan['target_count'], record) == eligible_ids,
+        require(select_fixture_candidates(window.model, plan['target_count'], record, filesystem=plan['filesystem']) == eligible_ids,
                 'Discovered fixture candidates changed when the session was reopened.')
         preview_type('.txt')
         screenshot('04-reopened.png', window.preview_text)
@@ -424,8 +494,6 @@ def run_desktop(plan, output, tsk_bin, record, installed=False, exfat_scan_scope
         record['source_after'] = check_live_source(plan)
         require(verify_originals(plan) == record['independent_originals'],
                 'Independent originals changed during post-export verification.')
-        require(verification['total_targets'] == plan['target_count'] and verification['all_targets_verified'],
-                'Some independent USB targets lack exact bytes or original paths; see verification.json.')
         record['status'] = 'passed'
     finally:
         if window.worker is not None:

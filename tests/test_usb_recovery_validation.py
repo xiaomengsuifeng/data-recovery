@@ -27,8 +27,8 @@ def fixture_plan():
 
 
 class UsbPlanTests(unittest.TestCase):
-    def test_accepts_ntfs_and_exfat_without_device_queries(self):
-        for filesystem in ('NTFS', 'exFAT'):
+    def test_accepts_supported_filesystems_without_device_queries(self):
+        for filesystem in ('NTFS', 'exFAT', 'FAT32'):
             plan = fixture_plan()
             plan['filesystem'] = plan['source']['filesystem'] = filesystem
             with patch.object(usb.windows, '_query_storage') as query:
@@ -38,7 +38,7 @@ class UsbPlanTests(unittest.TestCase):
     def test_rejects_malformed_untrusted_plan_fields(self):
         changes = [
             ('schema_version', True), ('kind', 'image_fixture'), ('fixture_id', '../' + 'a' * 29),
-            ('marker', '.recovery-usb-other'), ('filesystem', 'FAT32'), ('target_count', True),
+            ('marker', '.recovery-usb-other'), ('filesystem', 'FAT16'), ('target_count', True),
             ('target_count', 0), ('target_count', 100001), ('source', None), ('disk_guard', []),
             ('reference_manifest', 'E:/reference.json'), ('originals_directory', 'E:/originals')]
         for key, value in changes:
@@ -148,6 +148,23 @@ class UsbFixtureSelectionTests(unittest.TestCase):
         candidates[2]['observed_path'] = '/Samples/orphan.txt'
         self.assertEqual(usb.fixture_candidate_rows(candidates), [1, 4])
 
+    def test_fat32_observed_short_name_is_selected_without_inventing_original_path(self):
+        short = self.candidate('short', None, recovery_method='fat32_metadata', path_evidence='fat32_name_incomplete')
+        short['observed_path'] = '/Samples/_HORT.TXT'
+        candidates = [self.candidate('long', '/Samples/完整名称.txt'), short]
+        original = copy.deepcopy(candidates)
+        self.assertEqual(usb.fixture_candidate_rows(candidates), [0])
+        self.assertEqual(usb.fixture_candidate_rows(candidates, filesystem='FAT32'), [0, 1])
+        with patch.object(usb, 'verify_originals', side_effect=AssertionError('originals read early')):
+            self.assertEqual(usb.select_fixture_candidates(self.model(candidates), 2, {}, filesystem='FAT32'),
+                             {'long', 'short'})
+        self.assertEqual(candidates, original)
+        for field, value in [('recovery_method', 'exfat_metadata'), ('path_evidence', 'filesystem_entry'),
+                             ('observed_path', '/Other/_HORT.TXT')]:
+            self.assertEqual(usb.fixture_candidate_rows([dict(short, **{field: value})], filesystem='FAT32'), [])
+        with self.assertRaisesRegex(RecoveryError, 'ambiguous'):
+            usb.fixture_candidate_rows([dict(short, observed_path='/Samples/../_HORT.TXT')], filesystem='FAT32')
+
     def test_similar_prefixes_and_observed_paths_cannot_impersonate_fixture_directory(self):
         paths = ('/Samples-other/file.txt', '/Samples2/file.txt', '/Other/Samples/file.txt',
                  '/samples/file.txt', 'Samples/file.txt', '\\Samples\\file.txt', '/Samples', None)
@@ -228,7 +245,7 @@ class UsbScanScopeTests(unittest.TestCase):
         return result
 
     def test_full_scope_requires_exhausted_statistics_and_records_them(self):
-        for scope in ('full_metadata', 'ntfs_metadata'):
+        for scope in ('full_metadata', 'ntfs_metadata', 'fat32_metadata'):
             for directories in (0, 3):
                 with self.subTest(scope=scope, directories=directories):
                     statistics = self.traversal(directories_discovered=directories, directories_visited=directories)
@@ -274,7 +291,7 @@ class UsbScanScopeTests(unittest.TestCase):
                 self.assertFalse(record['scan_scope_complete'])
 
     def test_full_scope_warnings_fail_even_when_statistics_claim_completion(self):
-        for scope in ('full_metadata', 'ntfs_metadata'):
+        for scope in ('full_metadata', 'ntfs_metadata', 'fat32_metadata'):
             for warning in ('已删除目录遍历达到 2000 上限', '目录遍历失败', 'Other unclassified diagnostic'):
                 with self.subTest(scope=scope, warning=warning):
                     record = {'scan_scope': scope}

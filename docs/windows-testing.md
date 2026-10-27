@@ -193,6 +193,22 @@ python -m recovery_core verify /path/to/recovered/direct-01 --manifest /path/to/
 
 工具核对直接卷与 raw 镜像候选/导出的对应关系，并按独立原件统计恢复结果；同盘扫描、同盘导出及卸载后访问必须被拒绝。最后卸载副本，复核输入和副本摘要、已有磁盘和分区清单。`workflow.json` 的 `passed` 表示这些流程一致，不等于删除目标全部恢复。[证据、结果和仍需验证的物理介质范围](milestones/09-live-volume-validation.md)
 
+## 已授权的专用 USB 测试盘
+
+`tools/windows/Invoke-UsbRecoveryValidation.ps1` 面向已明确允许清空的专用 USB 测试盘，不可用于待抢救数据的来源盘。必须逐项提供 `DiskNumber`、`SerialNumber`、`UniqueId`、`FriendlyName`、`DiskBytes`、`PartitionOffset`、`PartitionBytes`、`DriveLetter`，脚本核对设备身份及既有单分区布局；输出、Python、TSK 和独立原件必须位于另一物理磁盘。默认仅执行只读预检，只有显式加入 `-FormatAndTest` 且拥有管理员权限才会格式化、写样本和删除样本。不会调整分区或修改 TRIM 设置。
+
+`-FileSystem` 支持 `NTFS`、`exFAT`、`FAT32`。FAT32 还必须提供 `-DocxOriginal` 和 `-XlsxOriginal`，生成中文长名、空文件、删除目录、PNG、Office、64 MiB 随机文件及 `SHORT.TXT` 共 12 个目标，删除前在宿主机保存独立原件与摘要。FAT32 使用系统 `format.com` 对已核对的盘符快速格式化，调用前再次核对卷 GUID 及整套设备身份，指定 32 KiB 簇；系统必须支持 `/Y`。较旧 Windows 可能拒绝大于 32 GiB 的 FAT32 格式化；失败日志保留，不自动重试、改分区或使用第三方格式化程序。[微软 format 说明](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/format)
+
+每轮生成新的 `usb-<filesystem>-<id>` 目录。`workflow.json` 记录设备检查、格式化和删除是否完成、其他磁盘布局是否不变；`material/usb-acceptance.json` 记录实际扫描与导出。验收只按扫描得到的目录证据选择候选，导出结束后才读取原件比对。FAT32 要求 12 个目标内容全部匹配、11 个长名原路径匹配，并明确保留短名首字符未知；通用 `verification.json` 仍如实记为原路径 11/12、`all_targets_verified: false`，不将内容通过等同于名称全部恢复。
+
+已生成样本可用只读工具重新验收，无需再次格式化或写入来源：
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -B tools/usb_recovery_validation.py --plan D:\Validation\usb-fat32-实际编号\plan.json --output D:\Validation\fat32-readonly-新编号 --tsk-bin D:\Tools\tsk\bin
+```
+
+便携包内从 `validation/usb_recovery_validation.py` 运行，使用包内 `runtime/python.exe`、包内 TSK，并加入 `--installed-runtime`。同样要求管理员权限，输出为新目录且在另一物理盘。设备身份或所有权标记变化会停止。此工具只证明实时卷身份连续，不声明源卷字节不变；Windows 自身可能写入已挂载卷。[本轮 FAT32 实盘与新包记录](milestones/23-fat32-usb-portable-package.md)
+
 ## 失败时如何处理
 
 脚本出错会保留已有材料和 `status: failed`，并尝试只卸载本轮 VHD。不要执行“清空回收站”桌面菜单来补做步骤，也不要修改脚本把根路径改成空字符串。

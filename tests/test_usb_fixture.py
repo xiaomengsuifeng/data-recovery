@@ -83,6 +83,40 @@ class UsbFixtureTests(unittest.TestCase):
         self.assertEqual(len(pixels), 48 * (1 + 64 * 3))
         self.assertTrue(all(pixels[row * 193] == 0 for row in range(48)))
 
+    def test_fat32_profile_keeps_short_name_unknown_and_hashes_large_independent_original(self):
+        from tools.usb_recovery_validation import verify_originals
+        output = self.root / 'fat32-originals'
+        manifest = usb_fixture.prepare(output, fat32=True)
+        self.assertEqual(manifest['fixture_profile'], 'fat32-deletion-v1')
+        self.assertEqual(len(manifest['files']), 10)
+        records = {item['original_path']: item for item in manifest['files']}
+        self.assertEqual(records['/Samples/SHORT.TXT']['path_expectation'], 'unknown_short_initial')
+        self.assertEqual(sum(item['path_expectation'] == 'unknown_short_initial' for item in records.values()), 1)
+        self.assertEqual(records['/Samples/empty-file.txt']['size'], 0)
+        self.assertIn('/Samples/photo-image.png', records)
+        self.assertIn('/Samples/deleted-folder/inside-file.txt', records)
+        self.assertEqual(len(list((output / 'Samples/deleted-folder').iterdir())), 2)
+        large = records['/Samples/large-independent-64MiB.bin']
+        self.assertEqual(large['size'], 64 * 1024 * 1024)
+        plan = {'filesystem': 'FAT32', 'target_count': len(records), 'originals_directory': str(output),
+                'reference_manifest': str(output / 'reference.manifest.json')}
+        self.assertEqual(verify_originals(plan)['originals'], manifest['files'])
+        with (output / 'Samples/large-independent-64MiB.bin').open('r+b') as stream:
+            stream.seek(large['size'] - 1)
+            old = stream.read(1)
+            stream.seek(-1, 1)
+            stream.write(bytes([old[0] ^ 255]))
+        from recovery_core.common import RecoveryError
+        with self.assertRaisesRegex(RecoveryError, 'differs'):
+            verify_originals(plan)
+
+    def test_fat32_profile_flag_rejects_non_booleans_without_creating_output(self):
+        for index, value in enumerate((None, 0, 1, 'true')):
+            output = self.root / str(index)
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                usb_fixture.prepare(output, fat32=value)
+            self.assertFalse(output.exists())
+
     def test_separate_runs_have_independent_random_content(self):
         first = usb_fixture.prepare(self.root / "first")
         second = usb_fixture.prepare(self.root / "second")
@@ -257,6 +291,33 @@ try { $null=Assert-UsbTarget -Formatted -Marker } catch { $changedMarkerRejected
         self.assertTrue(result["marker_accepted"])
         self.assertTrue(result["changed_marker_rejected"])
 
+    def test_fat32_format_arguments_require_volume_guid_and_exact_safe_flags(self):
+        result = self.run_guard(['Get-Fat32FormatArguments'], r"""
+$usbLabel='USB01234567'
+$DriveLetter='E'
+$guid='\\?\Volume{12345678-1234-1234-1234-123456789abc}\'
+$arguments=@(Get-Fat32FormatArguments ([pscustomobject]@{UniqueId=$guid;DriveLetter='E'}))
+$rejected=@()
+foreach ($bad in @('E:','\\.\E:','\\.\PhysicalDrive7',($guid+' /P:1'),'')) {
+    try { $null=Get-Fat32FormatArguments ([pscustomobject]@{UniqueId=$bad}); $rejected+=$false } catch { $rejected+=$true }
+}
+$usbLabel='USB /P:1'
+$labelRejected=$false
+try { $null=Get-Fat32FormatArguments ([pscustomobject]@{UniqueId=$guid}) } catch { $labelRejected=$true }
+$usbLabel='USB01234567'
+$letterRejected=@()
+foreach ($bad in @('C','D','F','E:','E /P:1','')) {
+    try { $null=Get-Fat32FormatArguments ([pscustomobject]@{UniqueId=$guid;DriveLetter=$bad}); $letterRejected+=$false } catch { $letterRejected+=$true }
+}
+$DriveLetter='C'
+try { $null=Get-Fat32FormatArguments ([pscustomobject]@{UniqueId=$guid;DriveLetter='C'}); $letterRejected+=$false } catch { $letterRejected+=$true }
+@{arguments=$arguments; rejected=$rejected; label_rejected=$labelRejected; letter_rejected=$letterRejected} | ConvertTo-Json
+""")
+        self.assertEqual(result['arguments'], ['E:', '/FS:FAT32', '/Q', '/A:32K', '/V:USB01234567', '/Y'])
+        self.assertEqual(result['rejected'], [True] * 5)
+        self.assertTrue(result['label_rejected'])
+        self.assertEqual(result['letter_rejected'], [True] * 7)
+
     def test_host_path_requires_distinct_unambiguous_disk(self):
         result = self.run_guard(["Assert-HostPath"], r"""
 $usbExpectedNumber=72
@@ -306,6 +367,44 @@ try { $null=Get-SamplePath '/Samples/deleted-folder/a.txt' } catch { $reparseRej
         self.assertTrue(result["accepted"])
         self.assertEqual(result["rejected"], [True] * 6)
         self.assertTrue(result["reparse_rejected"])
+
+    def test_format_help_is_locale_independent_and_query_failure_stops(self):
+        result = self.run_guard([], r"""
+$blocks=@($ast.FindAll({param($n)
+    $n -is [Management.Automation.Language.IfStatementAst] -and
+    $n.Extent.Text.StartsWith("if (`$FileSystem -eq 'FAT32')") -and
+    $n.Extent.Text.Contains("'format-help.log'")
+},$true))
+if ($blocks.Count -ne 1) { throw 'Expected one read-only format-help block.' }
+$FileSystem='FAT32'
+$usbRun=$testRoot
+$usbUtf8=New-Object Text.UTF8Encoding($false)
+function Join-Path {
+    param($Path,$ChildPath)
+    if ($ChildPath -eq 'System32\format.com') { return 'Test-FormatHelp' }
+    return [IO.Path]::Combine($Path,$ChildPath)
+}
+function Test-Path { param($LiteralPath,$PathType) return $LiteralPath -eq 'Test-FormatHelp' }
+function Test-FormatHelp {
+    param($Flag)
+    if ($Flag -ne '/?') { throw 'Only help queries are allowed.' }
+    $global:LASTEXITCODE=$global:helpCode
+    return $global:helpText
+}
+$accepted=@()
+foreach ($text in @('/Y No prompt',('/'+[char]0x662f+' localized no-prompt help'))) {
+    $global:helpText=$text
+    $global:helpCode=0
+    . ([ScriptBlock]::Create($blocks[0].Extent.Text))
+    $accepted+=([IO.File]::ReadAllText([IO.Path]::Combine($usbRun,'format-help.log')) -match [regex]::Escape($text))
+}
+$global:helpCode=1
+$rejected=$false
+try { . ([ScriptBlock]::Create($blocks[0].Extent.Text)) } catch { $rejected=$_.Exception.Message -like '*Could not query*' }
+@{accepted=$accepted; query_failure_rejected=$rejected} | ConvertTo-Json
+""")
+        self.assertEqual(result["accepted"], [True, True])
+        self.assertTrue(result["query_failure_rejected"])
 
     def test_preflight_and_admin_gates_precede_mutation_and_format_uses_checked_volume(self):
         result = self.run_guard([], r"""

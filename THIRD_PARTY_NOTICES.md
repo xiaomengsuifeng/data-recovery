@@ -1,6 +1,6 @@
-# Third-party components in ShiHui 0.2.0
+# Third-party components in ShiHui 0.3.0rc2
 
-Our Python application code in `src/` is provided under the MIT license in `LICENSE`. That license does not replace the licenses of the following components. No third-party library binary has been patched or statically linked into our application.
+Our Python application code in `src/` and our native helper source are provided under the MIT license in `LICENSE`. That license does not replace the licenses of the following components. Upstream library binaries are not patched. The separate FAT32 helper statically links the unchanged TSK library, as described below.
 
 ## Python 3.13.12
 
@@ -28,7 +28,9 @@ To rebuild, use the upstream `README.md`, `CMakeLists.txt`, configure/build scri
 
 ## The Sleuth Kit 4.15.0
 
-The official Windows x86 CLI tools and their supplied DLLs/notices are preserved under `vendor/tsk/`. Only `fls.exe` and `icat.exe` are invoked, as separate processes. Windows x64 runs these x86 tools through its compatibility support; their DLLs are kept separate from the x64 Python/Qt libraries.
+The official Windows x86 CLI tools and their supplied DLLs/notices are preserved under `vendor/tsk/`. `fls.exe` and `icat.exe` are invoked as separate processes. The additional `fat32-scan.exe` helper statically links the unchanged upstream x86 `libtsk.lib` and reuses one TSK filesystem handle for multiple directory requests. Windows x64 runs these x86 processes through its compatibility support; their DLLs are kept separate from the x64 Python/Qt libraries.
+
+The helper source, build script and build provenance are included under `native/`; the upstream TSK source is supplied under `sources/`. The helper executable includes upstream TSK code and remains subject to the applicable component licenses; it is not presented as an MIT-only binary. To rebuild, use this repository's `tools/build_fat32_helper.py`, the locked upstream archives and Windows C++ Build Tools, as documented in `docs/development.md`.
 
 The corresponding source release `sleuthkit-4.15.0.tar.gz` is supplied under `sources/`, with license/notice files also copied under `licenses/`. TSK includes code under the Common Public License 1.0, IBM Public License 1.0 and other component licenses. This application does not relicense those tools under MIT. See [TSK licenses](https://www.sleuthkit.org/sleuthkit/licenses.php) and [the source release](https://github.com/sleuthkit/sleuthkit/releases/tag/sleuthkit-4.15.0).
 

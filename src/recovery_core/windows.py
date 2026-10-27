@@ -14,7 +14,7 @@ from .control import checkpoint
 
 from .common import RecoveryError
 from .tsk import run_bounded
-from .filesystems import boot_format, exfat_geometry
+from .filesystems import boot_format, exfat_geometry, fat32_geometry
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,7 @@ _DISCOVER = r"""
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
-$rows = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.FileSystem -in @('NTFS', 'exFAT') } | ForEach-Object {
+$rows = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.FileSystem -in @('NTFS', 'exFAT', 'FAT32') } | ForEach-Object {
   $v = $_
   $p = @(Get-Partition -DriveLetter $v.DriveLetter -ErrorAction SilentlyContinue)
   $d = @($p | Get-Disk -ErrorAction SilentlyContinue)
@@ -108,7 +108,7 @@ def volume_identity(mount: str) -> dict:
     matches = [v for v in list_volumes() if v["mount"].upper() == mount]
     if (len(matches) != 1 or not matches[0]["guid"] or not matches[0]["disk_numbers"]
             or not matches[0]["disk_ids"]):
-        raise RecoveryError("无法确认此 NTFS / exFAT 卷对应的物理磁盘。请检查磁盘连接。")
+        raise RecoveryError("无法确认此 NTFS / exFAT / FAT32 卷对应的物理磁盘。请检查磁盘连接。")
     value = matches[0]
     return dict(value, kind="windows_volume", path="\\\\.\\" + mount[:2])
 
@@ -121,8 +121,8 @@ def check_volume(expected: dict) -> dict:
         if actual.get(key) != expected.get(key):
             raise RecoveryError("源磁盘的身份或布局已变化，请重新扫描。")
     filesystem, current = expected.get("filesystem"), actual.get("filesystem")
-    if (not isinstance(filesystem, str) or filesystem.casefold() not in ("ntfs", "exfat")
-            or not isinstance(current, str) or current.casefold() not in ("ntfs", "exfat")
+    if (not isinstance(filesystem, str) or filesystem.casefold() not in ("ntfs", "exfat", "fat32")
+            or not isinstance(current, str) or current.casefold() not in ("ntfs", "exfat", "fat32")
             or filesystem.casefold() != current.casefold()):
         raise RecoveryError("源卷文件系统已变化或记录不完整，请重新扫描或重新采集。")
     return actual
@@ -142,7 +142,7 @@ def ensure_other_disk(source: dict, destination: Path):
     if not re.fullmatch(r"[A-Za-z]:", drive):
         raise RecoveryError("恢复目标与工作目录需要位于另一块本地物理磁盘。")
     # Query all filesystem types for the destination, not just NTFS volumes.
-    script = _DISCOVER.replace("$_.DriveLetter -and $_.FileSystem -in @('NTFS', 'exFAT')", "$_.DriveLetter")
+    script = _DISCOVER.replace("$_.DriveLetter -and $_.FileSystem -in @('NTFS', 'exFAT', 'FAT32')", "$_.DriveLetter")
     rows = _query_volumes(script)
     matches = [v for v in rows if v["mount"][:2].upper() == drive.upper()]
     if len(matches) != 1 or not matches[0]["disk_numbers"]:
@@ -175,6 +175,8 @@ def read_volume_boot(identity: dict) -> bytes:
     filesystem, sector = boot_format(boot)
     if filesystem == "exfat":
         exfat_geometry(Path(identity["path"]), 0, sector, length=identity["size"])
+    elif filesystem == "fat32":
+        fat32_geometry(Path(identity["path"]), 0, sector, length=identity["size"])
     return boot
 
 

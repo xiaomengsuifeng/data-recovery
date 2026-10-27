@@ -1,10 +1,18 @@
 # 自动测试与覆盖矩阵
 
+2026-10-27 打包收尾的管理员源码回归为 **723/723 项全部通过、4,682 个参数子用例、零失败/错误/跳过**，行覆盖 92.57%、分支覆盖 85.64%。此前两项符号链接权限用例已实际执行通过；新增 9 项包内运行时来源回归，清单测试覆盖内容验收脚本及独立夹具。包内结果另以新 ZIP 旁外置报告为准。[后续补验与新包说明](milestones/25-fat32-content-portable-package.md)
+
+2026-10-27 FAT32 镜像内容深扫后的最终普通权限回归为 **714 项：712 通过、2 跳过、0 失败/错误**，4,667 个参数子用例；行覆盖 92.56%、分支覆盖 85.59%。两项既有符号链接测试受当前 Windows 创建权限限制，严格 `--require-no-skips` 返回 1、状态 `incomplete`，不能声称全套无跳过通过。真实 TSK 的三种合成布局各 4/4 内容匹配并排除 12 个负例，原生 Qt 内容流程及元数据回归通过。[本轮范围、报告及剩余验收](milestones/24-fat32-image-content-recovery.md)
+
+2026-10-26 FAT32 实盘及打包修复后的管理员源码回归为 **673 项全部通过、4,605 个参数子用例、零失败/错误/跳过**，行覆盖 92.37%、分支覆盖 85.27%。新增格式化保护、12 个独立 USB 原件、包来源校验、Windows 原生代码页、辅助进程复用与取消/超时边界回归。专用 FAT32 USB 内容为 12/12、原路径为 11/12，短名缺失首字符保持未知。包内运行时重验和最终 ZIP 完整性使用独立外置报告，不能沿用源码通过结果。[本轮证据](milestones/23-fat32-usb-portable-package.md)
+
 本文对应 0.3.0rc2 及其后续源码更新。2026-10-24 的 optimized 重打包及其[验收证据](milestones/17-optimized-portable-package.md)保持冻结；随后新增的 [Office 内容扫描](milestones/18-office-content-recovery.md)纳入新的 [office 便携包](milestones/19-office-portable-package.md)。测试按“支持功能、异常输入、资源边界、取消续接、来源与输出保护、界面和交付”组织。用例通过、代码覆盖率、独立原件匹配率是三个不同指标；不能互相替代，也不代表所有可能输入和硬件状态都已穷尽。
 
 2026-10-25 完整目录遍历修复后的管理员源码回归为 562 项全部通过、0 跳过/失败/错误，4,307 个参数子用例，行覆盖 91.93%、分支覆盖 84.70%。新增超过 2,000 目录后的末端恢复、别名防环、取消续扫预算保留及完整范围证据检查；结果见[目录遍历与 R4 验收](milestones/21-complete-directory-traversal.md)。此前 R3 的 535 项、4,177 个参数子用例及实盘证据保留在 [USB 验收说明](milestones/20-physical-usb-validation.md)。此前 527 项版本普通权限复跑为 525 通过、2 项符号链接权限跳过。此前 Office 轮次的 470 项回归和 NTFS/exFAT 连续注入实验各 2/2 内容匹配，仍保留在 [Office 验收说明](milestones/18-office-content-recovery.md)。
 
 ## 一条命令运行软件回归
+
+2026-10-26 FAT32 源码更新后的最终管理员回归为 **597 项全部通过、4,409 个参数子用例、零失败/错误/跳过**，行覆盖 92.21%、分支覆盖 85.06%。真实 TSK 的三种合成布局及 Windows 原生窗口验收见 [FAT32 记录](milestones/22-fat32-recovery.md)，其中碎片和覆盖负例仍保留实际不完整结果，不把验收通过解释为全恢复。
 
 在项目根目录准备开发环境，`artifacts` 父目录需要存在。每次使用新的输出目录：
 
@@ -29,6 +37,10 @@ New-Item -ItemType Directory -Force .\artifacts
 覆盖统计包含整个 `src/`，没有删除难测模块或排除代码来提高百分比。行覆盖率与分支覆盖率分别计算；未给本进程采集的子进程、TSK 本体和 Qt 原生代码算入覆盖率。真实引擎及窗口验收另行记录。
 
 ## 支持功能及错误路径
+
+FAT32 新增 BPB/簇数/表容量/根簇/活动表/源边界、raw/MBR/GPT/扩展分区、数字记录号和 4 GiB 文件边界、中文和缺失首字名称、负例状态、取消续扫及篡改选项拒绝、Windows 身份与异盘保护、桌面选项和名称提示测试，入口为 `test_fat32_core.py`、`test_fat32_integration.py`、`test_fat32_windows.py`、`test_fat32_desktop.py`。合成布局的真实引擎与原生窗口验收由 [FAT32 源码里程碑](milestones/22-fat32-recovery.md)集中记录；后续操作系统真实删除实验与新包证据独立记录于 [FAT32 实盘里程碑](milestones/23-fat32-usb-portable-package.md)，二者不混用。
+
+FAT32 镜像内容深扫补充 FAT 分配位图、四种格式组合、JPEG 有界重组、目录记录为空、已分配/损坏/截断负例、逐阶段取消续扫、源变化和提取前重新校验。入口为 `test_fat32_allocation.py`、`test_fat32_carving.py`、`test_fat32_carving_evidence.py`；`test_fat32_partition_bounds.py` 覆盖手动偏移、MBR/GPT/逻辑分区边界及旧会话预览/导出拒绝。实际 TSK 与 Windows Qt 使用 `tools/run_fat32_carving_acceptance.py`，不访问物理设备。边界、命令及结果集中维护于[内容深扫验收](milestones/24-fat32-image-content-recovery.md)。
 
 下表中的名称均位于源码仓库的 `tests/`。正常、空值、非法值和边界组合可在逐项报告中展开。
 
@@ -63,7 +75,7 @@ New-Item -ItemType Directory -Force .\artifacts
 | Qt 状态与交互 | 筛选、数字排序、勾选和重置、工作线程信号/节流、取消和关闭、错误提示、预览、恢复报告、扫描/采集续接 | `test_desktop_ui.py`、`test_cancellation.py`、`test_runtime_boundaries.py` |
 | 测试与验收入口 | 失败/跳过/子用例的区别、无用例失败、setup 失败、PowerShell 编码/语法、超时清理、恢复率统计 | `test_windows_fixture.py`、`test_windows_validation.py`、`test_runtime_boundaries.py` |
 | USB 实盘验收工具 | 设备/分区身份、宿主机异盘与路径保护、所有权标记、独立样本、Office 输入拒绝、参考原件摘要、原生验收输入、仅按扫描原路径选择测试目录（含空文件）、超量/空集合/误选拒绝、范围警告和包内模块来源 | `test_usb_fixture.py`、`test_usb_recovery_validation.py` |
-| 文件系统变更保护 | NTFS/exFAT 双向切换、缺失/非法类型、恢复和预览提前拒绝、采集续接不读源且不改镜像/断点 | `test_volume_reformat.py` |
+| 文件系统变更保护 | NTFS/exFAT/FAT32 之间切换、缺失/非法类型、恢复和预览提前拒绝、采集续接不读源且不改镜像/断点 | `test_volume_reformat.py` |
 
 ## 真实引擎、窗口与便携包
 

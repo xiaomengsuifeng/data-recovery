@@ -189,7 +189,7 @@ class RecoveryWindow(QMainWindow):
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(18)
-        v.addWidget(label("FILE RECOVERY  /  NTFS · exFAT", "eyebrow"))
+        v.addWidget(label("FILE RECOVERY  /  NTFS · exFAT · FAT32", "eyebrow"))
         v.addWidget(label("找回误删的重要文件", "hero"))
         v.addWidget(label("清空回收站、直接删除或误删文件夹，从文件原来的位置开始查找。", "muted", True))
         v.addSpacing(6)
@@ -209,7 +209,7 @@ class RecoveryWindow(QMainWindow):
         row.addWidget(self.source_button)
         c.addLayout(row)
         self.partition = QComboBox()
-        self.partition.addItem("选择来源后，自动识别 NTFS / exFAT 分区", None)
+        self.partition.addItem("选择来源后，自动识别 NTFS / exFAT / FAT32 分区", None)
         c.addWidget(self.partition)
         self.exfat_full_scan = QCheckBox("exFAT 卷完整搜索孤立记录（较慢）")
         self.exfat_full_scan.setChecked(True)
@@ -227,15 +227,16 @@ class RecoveryWindow(QMainWindow):
         self.reassemble_jpeg = QCheckBox("尝试 JPEG 碎片重组（较慢，需逐张核对）")
         self.reassemble_jpeg.setToolTip("仅基线 JPEG，有界搜索最多 32 段或两段拼接，最大 8 MiB。存在歧义时跳过；不是所有碎片都能重组。")
         self.reassemble_jpeg.setEnabled(False)
-        self.deep_jpeg.toggled.connect(lambda checked: self.reassemble_jpeg.setEnabled(checked and not self.worker))
-        self.deep_jpeg.toggled.connect(lambda checked: self.reassemble_jpeg.setChecked(False) if not checked else None)
         c.addWidget(self.reassemble_jpeg)
         self.deep_office = QCheckBox("深度查找 DOCX / XLSX 文档（仅镜像）")
         self.deep_office.setToolTip("查找未分配空间中的连续、未加密 DOCX/XLSX，最大 64 MiB；原名和目录未知。校验 ZIP 结构与 CRC，保存后仍需核对内容。")
         c.addWidget(self.deep_office)
-        self.deep_log = QCheckBox("查找旧日志中的文件（实验功能，仅镜像）")
+        self.deep_log = QCheckBox("查找旧日志中的文件（实验功能，仅 NTFS 镜像）")
         self.deep_log.setToolTip("利用旧 NTFS 文件记录查找数据。仅支持部分日志格式；片段单独标记，历史名称和内容仍需核对。")
         c.addWidget(self.deep_log)
+        self.fat32_scope_note = label("FAT32 镜像支持 PNG / JPEG / DOCX / XLSX 内容深扫；内容结果原名和目录未知，需核对。不支持 NTFS 旧日志。", "muted", True)
+        self.fat32_scope_note.hide()
+        c.addWidget(self.fat32_scope_note)
         c.addWidget(label("2  选择工作与保存位置", "title"))
         row = QHBoxLayout()
         self.workspace = QLineEdit()
@@ -287,6 +288,9 @@ class RecoveryWindow(QMainWindow):
         self.home_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.home_scroll.setWidget(page)
         self.pages.addWidget(self.home_scroll)
+        self.partition.currentIndexChanged.connect(self.update_scan_options)
+        self.deep_jpeg.toggled.connect(self.update_scan_options)
+        self.update_scan_options()
 
     def _results_page(self):
         page = QWidget()
@@ -460,12 +464,7 @@ class RecoveryWindow(QMainWindow):
                   self.retry_acquisition_button, self.load_acquired_button):
             w.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
-        self.deep_png.setEnabled(not busy and self.mode.currentIndex() == 0)
-        self.deep_log.setEnabled(not busy and self.mode.currentIndex() == 0)
-        self.deep_jpeg.setEnabled(not busy and self.mode.currentIndex() == 0)
-        self.deep_office.setEnabled(not busy and self.mode.currentIndex() == 0)
-        self.exfat_full_scan.setEnabled(not busy and self.mode.currentIndex() == 1)
-        self.reassemble_jpeg.setEnabled(not busy and self.mode.currentIndex() == 0 and self.deep_jpeg.isChecked())
+        self.update_scan_options()
         self.scan_button.setEnabled(not busy and self.mode.currentIndex() != 2)
         if not busy:
             self.update_selection()
@@ -508,22 +507,39 @@ class RecoveryWindow(QMainWindow):
         if not self.worker:
             self.pages.setCurrentIndex(0)
 
+    def update_scan_options(self):
+        choice = self.partition.currentData() or {}
+        filesystem = choice.get("filesystem", "").lower()
+        fat32 = filesystem == "fat32"
+        idle = self.mode.isEnabled()
+        image_options = self.mode.currentIndex() == 0
+        for option in (self.deep_png, self.deep_jpeg, self.deep_office):
+            if not image_options:
+                option.setChecked(False)
+            option.setEnabled(idle and image_options)
+        # A temporarily empty partition list occurs while identifying a new
+        # image. Preserve the selection until its filesystem is known, but
+        # never allow a log scan before NTFS has actually been identified.
+        if not image_options or (filesystem and filesystem != "ntfs"):
+            self.deep_log.setChecked(False)
+        self.deep_log.setEnabled(idle and image_options and filesystem == "ntfs")
+        if not image_options or not self.deep_jpeg.isChecked():
+            self.reassemble_jpeg.setChecked(False)
+        self.reassemble_jpeg.setEnabled(idle and image_options and self.deep_jpeg.isChecked())
+        self.exfat_full_scan.setEnabled(idle and self.mode.currentIndex() == 1 and not fat32)
+        fat32_note = "FAT32 镜像支持 PNG / JPEG / DOCX / XLSX 内容深扫；内容结果原名和目录未知，需核对。不支持 NTFS 旧日志。"
+        if self.mode.currentIndex() == 1:
+            fat32_note = "FAT32 实时卷仅扫描删除记录；内容深扫请先创建镜像。完整卷搜索每次引擎调用最多等待 60 分钟，可取消。"
+        self.fat32_scope_note.setText(fat32_note)
+        self.fat32_scope_note.setVisible(fat32)
+
     def mode_changed(self):
         self.source_edit.clear()
         self.partition.clear()
         self.partition.addItem("请选择来源", None)
         live = self.mode.currentIndex() != 0
-        if live:
-            self.deep_png.setChecked(False)
-            self.deep_log.setChecked(False)
-            self.deep_jpeg.setChecked(False)
-            self.deep_office.setChecked(False)
-        self.deep_png.setEnabled(not live)
-        self.deep_log.setEnabled(not live)
-        self.deep_jpeg.setEnabled(not live)
-        self.deep_office.setEnabled(not live)
-        self.exfat_full_scan.setEnabled(self.mode.isEnabled() and self.mode.currentIndex() == 1)
-        self.scan_button.setEnabled(self.mode.currentIndex() != 2)
+        self.update_scan_options()
+        self.scan_button.setEnabled(self.mode.isEnabled() and self.mode.currentIndex() != 2)
         self.live_notice.setVisible(live)
         self.source_button.setText("刷新磁盘" if live else "选择镜像")
         self.source_edit.setPlaceholderText("选择下方的源设备" if live else "选择 .img、.dd 或 .raw 镜像")
@@ -556,7 +572,7 @@ class RecoveryWindow(QMainWindow):
         def loaded(rows):
             for row in rows:
                 self.partition.addItem(f"{row['label']} · {format_size(row['size'])}", row)
-            self.task_label.setText(f"已识别 {len(rows)} 个 NTFS / exFAT 分区")
+            self.task_label.setText(f"已识别 {len(rows)} 个 NTFS / exFAT / FAT32 分区")
         self.run_task("正在识别镜像分区…", lambda: inspect_image(path), loaded)
 
     def choose_workspace(self):
@@ -572,26 +588,31 @@ class RecoveryWindow(QMainWindow):
         work = self.workspace.text()
         mode = self.mode.currentIndex()
         if not choice or not work or mode == 2:
-            self.show_error("请选择 NTFS / exFAT 来源和工作文件夹。整盘来源请先创建镜像。")
+            self.show_error("请选择 NTFS / exFAT / FAT32 来源和工作文件夹。整盘来源请先创建镜像。")
             return
         source = VolumeSource(choice["mount"]) if mode == 1 else Path(self.source_edit.text())
         destination = self.new_task_folder(work, "scan")
         offset = choice.get("offset", 0)
         sector = choice.get("sector_size", 512)
-        exfat = choice.get("filesystem", "").lower() == "exfat"
-        exfat_directory_only = mode == 1 and not self.exfat_full_scan.isChecked()
-        full_exfat_volume = mode == 1 and exfat and not exfat_directory_only
+        filesystem = choice.get("filesystem", "").lower()
+        exfat = filesystem == "exfat"
+        exfat_directory_only = mode == 1 and exfat and not self.exfat_full_scan.isChecked()
+        full_fat_volume = mode == 1 and (filesystem == "fat32" or (exfat and not exfat_directory_only))
         deep_png = self.deep_png.isChecked()
         deep_log = self.deep_log.isChecked()
         deep_jpeg, reassemble = self.deep_jpeg.isChecked(), self.reassemble_jpeg.isChecked()
         deep_office = self.deep_office.isChecked()
-        if deep_log and exfat:
-            self.show_error("exFAT 没有 NTFS 旧日志，请关闭旧日志选项。")
+        if mode != 0 and any((deep_png, deep_log, deep_jpeg, reassemble, deep_office)):
+            self.show_error("实时卷不支持内容深扫、JPEG 碎片重组或旧日志恢复，请先创建镜像。")
+            return
+        if deep_log and filesystem != "ntfs":
+            name = {"exfat": "exFAT", "fat32": "FAT32"}.get(filesystem, "未知文件系统")
+            self.show_error(f"旧日志恢复仅支持 NTFS 镜像，当前来源为 {name}，请关闭旧日志选项。")
             return
         def operation():
             if exfat_directory_only:
                 backend = self.backend(exfat_directory_only=True)
-            elif full_exfat_volume:
+            elif full_fat_volume:
                 backend = self.backend(timeout=3600)
             else:
                 backend = self.backend()
@@ -826,7 +847,7 @@ class RecoveryWindow(QMainWindow):
             box.exec()
 
     def show_help(self):
-        QMessageBox.information(self, "使用拾回", "1. 选择 NTFS / exFAT 卷或 raw 镜像。\n2. 选择其他磁盘上的工作文件夹。\n3. 可先创建只读镜像，再查找、预览和保存文件。\n\n镜像支持 PNG / JPEG 深度查找和有界 JPEG 碎片重组。碎片结果可能拼接错误，需逐张核对。\n采集坏区会明确记录并以零占位，可重试读取。\n中断的镜像扫描与采集可从“继续中断任务”打开进度文件。\n直接读取设备需要 Windows 管理员权限。\n\n不支持 BitLocker/EFS 解密、硬件维修、恢复已覆盖数据或逆转 SSD TRIM。软件不会修复、格式化或写入源设备。\n\n开源许可见 LICENSE 与 THIRD_PARTY_NOTICES.md。")
+        QMessageBox.information(self, "使用拾回", "1. 选择 NTFS / exFAT / FAT32 卷或 raw 镜像。\n2. 选择其他磁盘上的工作文件夹。\n3. 可先创建只读镜像，再查找、预览和保存文件。\n\nNTFS / exFAT / FAT32 镜像支持 PNG / JPEG / DOCX / XLSX 内容深扫和有界 JPEG 碎片重组。内容结果原名和目录未知；碎片结果可能拼接错误，需逐个核对。\n实时卷不执行内容深扫，旧日志恢复仅支持 NTFS 镜像。\n采集坏区会明确记录并以零占位，可重试读取。\n中断的镜像扫描与采集可从“继续中断任务”打开进度文件。\n直接读取设备需要 Windows 管理员权限。\n\n不支持 BitLocker/EFS 解密、硬件维修、恢复已覆盖数据或逆转 SSD TRIM。软件不会修复、格式化或写入源设备。\n\n开源许可见 LICENSE 与 THIRD_PARTY_NOTICES.md。")
 
     def restart_admin(self):
         try:
@@ -855,7 +876,7 @@ class RecoveryWindow(QMainWindow):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="拾回：免费 NTFS / exFAT 文件恢复")
+    parser = argparse.ArgumentParser(description="拾回：免费 NTFS / exFAT / FAT32 文件恢复")
     parser.add_argument("--tsk-bin", type=Path)
     parser.add_argument("--session", type=Path)
     parser.add_argument("--workspace", type=Path)

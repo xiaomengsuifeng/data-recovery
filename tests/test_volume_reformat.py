@@ -26,7 +26,7 @@ def volume(filesystem="NTFS"):
 class VolumeFilesystemTests(unittest.TestCase):
     def test_supported_filesystems_match_without_case_sensitivity(self):
         for saved, current in (("NTFS", "ntfs"), ("ntfs", "NtFs"),
-                               ("exFAT", "EXFAT"), ("EXFAT", "exfat")):
+                               ("exFAT", "EXFAT"), ("EXFAT", "exfat"), ("FAT32", "fat32"), ("fat32", "Fat32")):
             expected, actual = volume(saved), volume(current)
             snapshots = copy.deepcopy((expected, actual))
             with self.subTest(saved=saved, current=current), \
@@ -36,7 +36,9 @@ class VolumeFilesystemTests(unittest.TestCase):
             self.assertEqual((expected, actual), snapshots)
 
     def test_changed_filesystem_is_rejected_even_with_identical_volume_identity(self):
-        for saved, current in (("NTFS", "exFAT"), ("exFAT", "NTFS")):
+        for saved, current in (("NTFS", "exFAT"), ("exFAT", "NTFS"),
+                               ("FAT32", "NTFS"), ("NTFS", "FAT32"),
+                               ("FAT32", "exFAT"), ("exFAT", "FAT32")):
             with self.subTest(saved=saved, current=current), \
                     patch("recovery_core.windows.volume_identity", return_value=volume(current)), \
                     self.assertRaisesRegex(RecoveryError, "文件系统"):
@@ -44,7 +46,7 @@ class VolumeFilesystemTests(unittest.TestCase):
 
     def test_missing_empty_invalid_or_unsupported_filesystem_is_rejected(self):
         for side in ("saved", "current"):
-            for value in (None, "", " ", "FAT32", 1, True, [], {}):
+            for value in (None, "", " ", "FAT16", 1, True, [], {}):
                 expected, actual = volume(), volume()
                 (expected if side == "saved" else actual)["filesystem"] = value
                 with self.subTest(side=side, value=value), \
@@ -84,6 +86,10 @@ class VolumeReformatEntryPointTests(unittest.TestCase):
     def cases(self):
         yield "ntfs_to_exfat", volume("NTFS"), volume("exFAT")
         yield "exfat_to_ntfs", volume("exFAT"), volume("NTFS")
+        yield "fat32_to_ntfs", volume("FAT32"), volume("NTFS")
+        yield "ntfs_to_fat32", volume("NTFS"), volume("FAT32")
+        yield "fat32_to_exfat", volume("FAT32"), volume("exFAT")
+        yield "exfat_to_fat32", volume("exFAT"), volume("FAT32")
         missing = volume()
         del missing["filesystem"]
         yield "missing_saved_filesystem", missing, volume()

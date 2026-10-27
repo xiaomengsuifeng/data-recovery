@@ -12,7 +12,10 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import shutil
+import subprocess
+import sys
 import tarfile
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +46,32 @@ def unpack(archive: Path, target: Path, prefix='', include=None):
             with z.open(info) as source,path.open('xb') as dest:shutil.copyfileobj(source,dest)
 
 
+def stage_fat32_helper(cache: Path, output: Path):
+    """Compile against the locked TSK inputs; package source and build evidence."""
+    scratch = ROOT / 'artifacts'
+    scratch.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='fat32-package-build-', dir=scratch) as temporary:
+        build_output = Path(temporary) / 'build'
+        result = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/build_fat32_helper.py'),
+            '--tsk-root', str(output / 'vendor/tsk'), '--cache', str(cache), '--output', str(build_output)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, shell=False)
+        if result.returncode:
+            raise RuntimeError('FAT32 helper build failed: ' + result.stderr.decode('utf-8', errors='replace')[-4000:])
+        evidence = json.loads((build_output / 'build-manifest.json').read_text(encoding='utf-8'))
+        helper = build_output / 'bin/fat32-scan.exe'
+        if sha(helper) != evidence['outputs']['bin/fat32-scan.exe']:
+            raise ValueError('FAT32 helper build output hash mismatch')
+        for relative in ('tools/native/fat32_scan.cpp', 'tools/build_fat32_helper.py', 'tools/runtime-lock.json'):
+            if sha(ROOT / relative) != evidence['inputs'][relative]:
+                raise ValueError('FAT32 helper source changed during build')
+        shutil.copy2(helper, output / 'vendor/tsk/bin/fat32-scan.exe')
+        (output / 'native').mkdir()
+        shutil.copy2(build_output / 'build-manifest.json', output / 'native/fat32-helper-build.json')
+        shutil.copy2(ROOT / 'tools/native/fat32_scan.cpp', output / 'native/fat32_scan.cpp')
+        shutil.copy2(ROOT / 'tools/build_fat32_helper.py', output / 'native/build_fat32_helper.py')
+        shutil.copy2(ROOT / 'tools/native/README.md', output / 'native/README.md')
+
+
 def build(cache: Path, output: Path) -> Path:
     zip_path = output.with_name(output.name + '.zip')
     lock=json.loads((ROOT/'tools/runtime-lock.json').read_text())
@@ -71,6 +100,7 @@ def build(cache: Path, output: Path) -> Path:
                         with source.extractfile(member) as src,dest.open('xb') as dst:shutil.copyfileobj(src,dst)
         else:
             unpack(cache/item['filename'],target,item.get('prefix',''),item.get('include'))
+    stage_fat32_helper(cache, output)
     runtime=output/'runtime'
     (runtime/'python313._pth').write_text('python313.zip\n.\nLib/site-packages\n../src\n',encoding='ascii')
     shutil.copytree(ROOT/'src',output/'src',ignore=shutil.ignore_patterns('__pycache__','*.pyc','*.egg-info'))
@@ -96,6 +126,11 @@ def build(cache: Path, output: Path) -> Path:
     shutil.copy2(ROOT/'tools/run_desktop_acceptance.py',output/'validation/run_desktop_acceptance.py')
     shutil.copy2(ROOT/'tools/run_extended_acceptance.py',output/'validation/run_extended_acceptance.py')
     shutil.copy2(ROOT/'tools/run_office_acceptance.py',output/'validation/run_office_acceptance.py')
+    shutil.copy2(ROOT/'tools/run_fat32_acceptance.py',output/'validation/run_fat32_acceptance.py')
+    shutil.copy2(ROOT/'tools/run_fat32_desktop_acceptance.py',output/'validation/run_fat32_desktop_acceptance.py')
+    shutil.copy2(ROOT/'tools/run_fat32_carving_acceptance.py',output/'validation/run_fat32_carving_acceptance.py')
+    shutil.copy2(ROOT/'tests/fat32_fixture.py',output/'validation/fat32_fixture.py')
+    shutil.copy2(ROOT/'tests/fat32_carving_fixture.py',output/'validation/fat32_carving_fixture.py')
     shutil.copy2(ROOT/'tools/usb_recovery_validation.py',output/'validation/usb_recovery_validation.py')
     (output/'validation/windows-testing.md').write_text(
         '# Windows 验证工具\n\n[完整使用方法、样本范围和验收说明](../docs/windows-testing.md)\n',
@@ -105,7 +140,8 @@ def build(cache: Path, output: Path) -> Path:
     (output/'Check-Package.cmd').write_bytes(b'@echo off\r\n"%~dp0runtime\\python.exe" -B "%~dp0check_package.py"\r\npause\r\n')
     shutil.copy2(ROOT/'tools/windows/check_package.py',output/'check_package.py')
     required=['runtime/pythonw.exe','runtime/python313.dll','runtime/Lib/site-packages/PySide6/QtWidgets.pyd',
-              'runtime/Lib/site-packages/PySide6/plugins/platforms/qwindows.dll','vendor/tsk/bin/fls.exe','vendor/tsk/bin/icat.exe']
+              'runtime/Lib/site-packages/PySide6/plugins/platforms/qwindows.dll','vendor/tsk/bin/fls.exe','vendor/tsk/bin/icat.exe',
+              'vendor/tsk/bin/fat32-scan.exe','native/fat32-helper-build.json','native/fat32_scan.cpp']
     for path in required:
         if not (output/path).is_file():raise ValueError('Missing package component: '+path)
     entries=[{'path':p.relative_to(output).as_posix(),'size':p.stat().st_size,'sha256':sha(p)} for p in sorted(output.rglob('*')) if p.is_file()]

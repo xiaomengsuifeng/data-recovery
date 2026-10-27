@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import io
+import codecs
+import ctypes
 import locale
 import math
 import queue
@@ -18,6 +20,7 @@ from .common import RecoveryError
 from .control import checkpoint, progress
 from .filesystems import identify
 from .journal import partial, save_partial
+from .tsk_session import Fat32Session, SessionFailure
 
 ATTRIBUTE_ID = re.compile(r"^[0-9]+-128-[0-9]+$")
 REGULAR_BODY_MODE = re.compile(r"^[r-]/r[rwxstST-]{9}$")
@@ -36,6 +39,43 @@ def _output_encoding() -> str:
     # redirected listings use the native ANSI code page, not Python's UTF-8
     # mode. Unix TSK writes its internal UTF-8 directly. Never guess per record.
     return locale.getencoding() if os.name == "nt" else "utf-8"
+
+
+def _decode_output(data: bytes, encoding: str | None = None, *, errors="strict") -> str:
+    encoding = encoding or _output_encoding()
+    code_page = re.fullmatch(r"cp([0-9]+)", encoding, re.IGNORECASE)
+    if os.name != "nt" or code_page is None:
+        return data.decode(encoding, errors=errors)
+    code_page = int(code_page[1])
+    try:
+        # Python's portable cp936 table omits Windows NLS mappings such as
+        # Euro (80) and user-defined characters (AAA1, A140).
+        return codecs.code_page_decode(code_page, data, errors, True)[0]
+    except UnicodeDecodeError as error:
+        # Windows also emits reversible user-defined bytes (FF -> U+F8F5)
+        # that MB_ERR_INVALID_CHARS rejects. Accept these only if native
+        # decoding and strict encoding reproduce every byte without best fit
+        # or default-character substitution. Truncated/invalid input fails.
+        convert = ctypes.WinDLL("kernel32", use_last_error=True).MultiByteToWideChar
+        convert.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_char_p,
+                            ctypes.c_int, ctypes.c_wchar_p, ctypes.c_int]
+        convert.restype = ctypes.c_int
+        count = convert(code_page, 0, data, len(data), None, 0)
+        if count <= 0:
+            raise
+        buffer = ctypes.create_unicode_buffer(count)
+        if convert(code_page, 0, data, len(data), buffer, count) != count:
+            raise
+        text = buffer[:count]
+        try:
+            # CPython's strict native encoder uses WC_NO_BEST_FIT_CHARS and
+            # rejects lpUsedDefaultChar, unlike a permissive round trip.
+            encoded = codecs.code_page_encode(code_page, text, "strict")[0]
+        except UnicodeError:
+            raise error from None
+        if encoded != data:
+            raise error
+        return text
 
 
 def run_bounded(command: list[str], output, *, limit: int, timeout: float) -> None:
@@ -125,7 +165,9 @@ def run_bounded(command: list[str], output, *, limit: int, timeout: float) -> No
                 raise RecoveryError(f"TSK timed out after {timeout:g} seconds.")
             failed.wait(min(0.025, remaining_time))
         # Readers have finished, including the final budget check and pipe close.
-        detail = diagnostic[:8192].decode(_output_encoding(), errors="replace").strip()
+        # Diagnostics may display replacement characters, but any nonempty
+        # diagnostic still fails the operation; names always decode strictly.
+        detail = _decode_output(diagnostic[:8192], errors="replace").strip()
         if process.returncode:
             raise RecoveryError(f"TSK exited with {process.returncode}: {detail}")
         if detail:
@@ -139,6 +181,8 @@ def run_bounded(command: list[str], output, *, limit: int, timeout: float) -> No
 
 
 def parse_body(text: str, filesystem: str = "ntfs") -> tuple[list[dict], list[str]]:
+    if filesystem not in ("ntfs", "exfat", "fat32"):
+        raise RecoveryError("Unsupported metadata filesystem.")
     candidates, warnings = [], []
     seen = set()
     for number, line in enumerate(text.splitlines(), 1):
@@ -184,6 +228,22 @@ def parse_body(text: str, filesystem: str = "ntfs") -> tuple[list[dict], list[st
                            "warnings": [], "kind": "file"})
         if filesystem == "exfat":
             candidates[-1]["recovery_method"] = "exfat_metadata"
+        elif filesystem == "fat32":
+            if size_value > 0xffffffff:
+                raise RecoveryError(f"Invalid FAT32 file size at line {number}.")
+            item = candidates[-1]
+            item["recovery_method"] = "fat32_metadata"
+            item["path_evidence"] = "fat32_directory_entry_unverified"
+            item["warnings"].append("FAT32 删除可能清除簇链；引擎按残留记录推测数据位置，导出后需核对内容。")
+            # fls substitutes '_' for a deleted 8.3 name's erased first byte.
+            # It does not distinguish that placeholder from a literal '_'.
+            # Be conservative for any affected component, including parents.
+            if any(part.startswith("_") for part in name.replace("\\", "/").split("/")):
+                item["original_path"] = None
+                item["path_evidence"] = "fat32_name_incomplete"
+                item["warnings"].append("FAT32 路径含下划线开头的名称，可能缺少短文件名首字符；保留观察路径，不猜测原名。")
+            else:
+                item["warnings"].append("FAT32 名称来自残留目录项，长文件名关联未经独立原件验证。")
     return candidates, warnings
 
 
@@ -208,9 +268,18 @@ class Tsk:
             with io.BytesIO() as output:
                 run_bounded([executable, "-V"], output, limit=4096, timeout=10)
                 output.seek(0)
-                self.versions[name] = output.read().decode(_output_encoding(), errors="strict").strip()
+                self.versions[name] = _decode_output(output.read()).strip()
         if self.versions["fls"] != self.versions["icat"]:
             raise RecoveryError("fls and icat versions differ; use tools from the same release.")
+        helper = Path(self.executables["fls"]).with_name("fat32-scan.exe" if os.name == "nt" else "fat32-scan")
+        if helper.is_file():
+            with io.BytesIO() as output:
+                run_bounded([str(helper), "--version"], output, limit=4096, timeout=10)
+                version = _decode_output(output.getvalue()).strip()
+            if version != self.versions["fls"]:
+                raise RecoveryError("FAT32 helper and TSK versions differ; use tools from the same release.")
+            self.executables["fat32-scan"] = str(helper)
+            self.versions["fat32-scan"] = version
 
     def command(self, tool: str, image: Path, offset: int, sector_size: int) -> list[str]:
         return [self.executables[tool], "-i", "raw", "-f", identify(image, offset, sector_size), "-b", str(sector_size),
@@ -218,6 +287,31 @@ class Tsk:
 
     def _listing(self, image: Path, offset: int, sector_size: int, *, directories=False,
                  inode: str | None = None, prefix="/", single_directory=False) -> str:
+        if inode is not None and not re.fullmatch(r"[0-9]+", inode):
+            raise RecoveryError("Invalid directory record.")
+        limit = (64 if directories is None and not single_directory else 32) * 1024 * 1024
+        session = getattr(self, "_fat32_session", None)
+        if session is not None:
+            if (not prefix.startswith("/") or not prefix.endswith("/")
+                    or any(ord(c) < 32 or c in ":\\" for c in prefix)
+                    or any(part in (".", "..") for part in prefix.split("/"))):
+                raise RecoveryError("Invalid FAT32 directory prefix.")
+            if single_directory and inode is not None:
+                request = f"DIR\t{inode}\t{prefix}\n"
+            elif inode is None and directories is None and prefix == "/":
+                request = "ROOT\t/\n"
+            else:
+                raise RecoveryError("Unsupported FAT32 helper listing request.")
+            raw, diagnostic, code = session.listing(request.encode("utf-8"), limit=limit, timeout=self.timeout)
+            detail = _decode_output(diagnostic[:8192], errors="replace").strip()
+            if code:
+                raise RecoveryError(f"TSK exited with {code}: {detail}")
+            if diagnostic:
+                raise RecoveryError(f"TSK reported a diagnostic: {detail}")
+            try:
+                return _decode_output(raw)
+            except UnicodeError as exc:
+                raise RecoveryError(f"fls output is not valid {_output_encoding()}; refusing ambiguous names.") from exc
         command = self.command("fls", image, offset, sector_size)
         if not single_directory:
             command += ["-r", "-d"]
@@ -225,23 +319,35 @@ class Tsk:
                 command += ["-D" if directories else "-F"]
         command += ["-m", prefix, str(image)]
         if inode is not None:
-            if not re.fullmatch(r"[0-9]+", inode):
-                raise RecoveryError("Invalid directory record.")
             command.append(inode)
         with io.BytesIO() as output:
             # A combined recursive listing replaces two separately bounded
             # file/directory listings. Keep their aggregate output allowance.
-            limit = (64 if directories is None and not single_directory else 32) * 1024 * 1024
             run_bounded(command, output, limit=limit, timeout=self.timeout)
             output.seek(0)
             encoding = _output_encoding()
             try:
-                text = output.read().decode(encoding, errors="strict")
+                text = _decode_output(output.read(), encoding)
             except UnicodeError as exc:
                 raise RecoveryError(f"fls output is not valid {encoding}; refusing ambiguous names.") from exc
         return text
 
     def scan(self, image: Path, offset: int, sector_size: int) -> tuple[list[dict], list[str]]:
+        helper = getattr(self, "executables", {}).get("fat32-scan")
+        if helper and identify(image, offset, sector_size) == "fat32":
+            # One FS context retains TSK's parent/orphan caches. The ordinary
+            # queue still verifies every discovered directory individually.
+            if getattr(self, "_fat32_session", None) is not None:
+                raise RecoveryError("FAT32 backend is already scanning.")
+            with Fat32Session([helper, str(image), str(sector_size), str(offset)]) as session:
+                self._fat32_session = session
+                try:
+                    return self._scan(image, offset, sector_size)
+                finally:
+                    self._fat32_session = None
+        return self._scan(image, offset, sector_size)
+
+    def _scan(self, image: Path, offset: int, sector_size: int) -> tuple[list[dict], list[str]]:
         self.traversal_summary = None
         filesystem = identify(image, offset, sector_size)
         progress("scan", message="查找已删除的文件记录")
@@ -316,6 +422,10 @@ class Tsk:
                 listing = self._listing(image, offset, sector_size, inode=inode,
                                         prefix=path.rstrip("/") + "/", single_directory=True)
                 add_listing(listing)
+            except SessionFailure:
+                # A dead or desynchronised process cannot verify remaining
+                # directories. End the scan instead of counting them visited.
+                raise
             except (RecoveryError, OSError) as exc:
                 failed += 1
                 if len(warnings) >= METADATA_WARNING_LIMIT:

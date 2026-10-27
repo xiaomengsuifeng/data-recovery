@@ -1,6 +1,6 @@
-"""Conservative PNG carving from contiguous, unallocated NTFS image clusters.
+"""Conservative PNG carving from unallocated NTFS/exFAT/FAT32 image clusters.
 
-Only the affected image and its current $Bitmap are inputs. PNG chunk framing
+Only the affected image and its allocation metadata are inputs. PNG chunk framing
 and CRCs establish a byte range, never an original filename or content match.
 This is not a PNG decoder, fragmented-file reconstruction, or log recovery.
 """
@@ -16,7 +16,8 @@ from pathlib import Path
 
 from .common import RecoveryError
 from .control import checkpoint, progress
-from .filesystems import identify, exfat_geometry, exfat_bitmap
+from .filesystems import identify, exfat_geometry, exfat_bitmap, fat32_geometry, fat32_bitmap
+from .partitions import validate_partition_bounds
 from .journal import partial, save_partial
 
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -43,8 +44,13 @@ def geometry(image: Path, offset: int, sector_size: int) -> Geometry:
     if (type(offset) is not int or offset < 0 or type(sector_size) is not int
             or sector_size not in (512, 1024, 2048, 4096)):
         raise RecoveryError("Invalid PNG carving source geometry.")
-    if identify(image, offset, sector_size) == "exfat":
+    filesystem = identify(image, offset, sector_size)
+    if filesystem == "exfat":
         value = exfat_geometry(image, offset, sector_size)
+        return Geometry(value.start, value.cluster_size, value.cluster_count)
+    if filesystem == "fat32":
+        value = fat32_geometry(image, offset, sector_size)
+        validate_partition_bounds(image, offset, sector_size)
         return Geometry(value.start, value.cluster_size, value.cluster_count)
     with image.open("rb") as stream:
         stream.seek(offset * sector_size)
@@ -64,8 +70,14 @@ def geometry(image: Path, offset: int, sector_size: int) -> Geometry:
 
 
 def allocation_bitmap(image: Path, offset: int, sector_size: int, volume: Geometry, backend) -> bytes:
-    if identify(image, offset, sector_size) == "exfat":
+    filesystem = identify(image, offset, sector_size)
+    if filesystem == "exfat":
         return exfat_bitmap(image, exfat_geometry(image, offset, sector_size))
+    if filesystem == "fat32":
+        value = fat32_geometry(image, offset, sector_size)
+        if volume != Geometry(value.start, value.cluster_size, value.cluster_count):
+            raise RecoveryError("FAT32 allocation geometry changed; content scanning refused.")
+        return fat32_bitmap(image, value)
     # NTFS $Bitmap is MFT record 6, with one low-bit-first bit per cluster.
     # Its data attribute is rounded to an eight-byte boundary by Windows.
     required = (volume.cluster_count + 7) // 8
@@ -333,7 +345,7 @@ def extract_png(image: Path, offset: int, sector_size: int, candidate: dict, out
     end = start + candidate["size"]
     bitmap = allocation_bitmap(image, offset, sector_size, volume, backend)
     if not _unallocated(bitmap, volume, start, end):
-        raise RecoveryError("PNG byte range is outside unallocated NTFS clusters; rescan the image.")
+        raise RecoveryError("PNG byte range is outside unallocated source clusters; rescan the image.")
     with image.open("rb") as stream:
         try:
             info = inspect_png(stream, start, end)

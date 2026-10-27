@@ -19,11 +19,12 @@ def positive(value: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="NTFS / exFAT 恢复与只读镜像采集")
+    parser = argparse.ArgumentParser(description="NTFS / exFAT / FAT32 恢复与只读镜像采集")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     doctor = commands.add_parser("doctor", help="检查外部 TSK 工具")
-    scan_parser = commands.add_parser("scan", help="扫描 NTFS / exFAT 镜像中的删除候选")
+    scan_parser = commands.add_parser("scan", help="扫描 NTFS / exFAT / FAT32 镜像中的删除候选",
+                                     description="NTFS / exFAT / FAT32 镜像支持 PNG/JPEG/DOCX/XLSX 内容深扫；旧日志恢复仅支持 NTFS。")
     scan_parser.add_argument("image", type=Path)
     scan_parser.add_argument("--output", type=Path, required=True, help="新的扫描会话目录")
     scan_parser.add_argument("--offset", type=int, default=0, help="文件系统起始扇区")

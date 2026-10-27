@@ -20,8 +20,11 @@ def png(seed: bytes) -> bytes:
             + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b''))
 
 
-def prepare(output: Path, *, docx: Path | None = None, xlsx: Path | None = None) -> dict:
+def prepare(output: Path, *, docx: Path | None = None, xlsx: Path | None = None,
+            fat32: bool = False) -> dict:
     output = output.absolute()
+    if type(fat32) is not bool:
+        raise ValueError('The FAT32 fixture profile must be explicitly enabled or disabled.')
     if output.exists() or not output.parent.is_dir():
         raise ValueError('Originals output must be new with an existing parent.')
     seed = secrets.token_bytes(64)
@@ -35,6 +38,14 @@ def prepare(output: Path, *, docx: Path | None = None, xlsx: Path | None = None)
         'Samples/deleted-folder/图片.png': png(seed[::-1]),
         'Samples/长目录名字-恢复验收/很长的中文文件名-验证名称和目录-' + 'abcd' * 20 + '.txt': seed.hex().encode('ascii'),
     }
+    if fat32:
+        # Force long-name entries for the positive name checks, then exercise
+        # deletion of a real 8.3 name separately without inventing its initial.
+        for old, new in (('Samples/empty.txt', 'Samples/empty-file.txt'),
+                         ('Samples/photo.png', 'Samples/photo-image.png'),
+                         ('Samples/deleted-folder/inside.txt', 'Samples/deleted-folder/inside-file.txt')):
+            samples[new] = samples.pop(old)
+        samples['Samples/SHORT.TXT'] = ('FAT32 short-name content ' + seed.hex()).encode('ascii')
     for suffix, original in (('docx', docx), ('xlsx', xlsx)):
         if original is not None:
             if not original.is_file() or original.is_symlink() or not 0 < original.stat().st_size <= 64 * 1024 * 1024:
@@ -68,7 +79,22 @@ def prepare(output: Path, *, docx: Path | None = None, xlsx: Path | None = None)
         with path.open('xb') as stream:
             stream.write(data)
         records.append(dict(original_path='/' + name, size=len(data), sha256=hashlib.sha256(data).hexdigest()))
+    if fat32:
+        large_name = 'Samples/large-independent-64MiB.bin'
+        digest = hashlib.sha256()
+        with (output / large_name).open('xb') as stream:
+            for _ in range(64):
+                chunk = secrets.token_bytes(1024 * 1024)
+                stream.write(chunk)
+                digest.update(chunk)
+        records.append(dict(original_path='/' + large_name, size=64 * 1024 * 1024,
+                            sha256=digest.hexdigest()))
+        for record in records:
+            record['path_expectation'] = ('unknown_short_initial' if record['original_path'] == '/Samples/SHORT.TXT'
+                                          else 'original_path')
     manifest = dict(schema_version=1, files=records)
+    if fat32:
+        manifest['fixture_profile'] = 'fat32-deletion-v1'
     with (output / 'reference.manifest.json').open('x', encoding='utf-8') as stream:
         json.dump(manifest, stream, ensure_ascii=False, indent=2)
     return manifest
@@ -79,5 +105,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--docx', type=Path)
     parser.add_argument('--xlsx', type=Path)
+    parser.add_argument('--fat32', action='store_true',
+                        help='Add FAT32 long/short-name evidence and an independent 64 MiB file.')
     args = parser.parse_args()
-    print(json.dumps({'targets': len(prepare(args.output, docx=args.docx, xlsx=args.xlsx)['files'])}))
+    print(json.dumps({'targets': len(prepare(args.output, docx=args.docx, xlsx=args.xlsx, fat32=args.fat32)['files'])}))

@@ -256,7 +256,7 @@ class DesktopUITests(unittest.TestCase):
         self.window.mode.setCurrentIndex(0)
         self.assertTrue(self.window.deep_png.isEnabled())
         self.assertFalse(self.window.deep_png.isChecked())
-        self.assertTrue(self.window.deep_log.isEnabled())
+        self.assertFalse(self.window.deep_log.isEnabled())
         self.assertFalse(self.window.deep_log.isChecked())
 
     def test_log_fragment_scan_preview_save_and_reopen(self):
@@ -268,7 +268,7 @@ class DesktopUITests(unittest.TestCase):
         self.window.source_edit.setText(str(image))
         self.window.workspace.setText(str(self.root))
         self.window.partition.clear()
-        self.window.partition.addItem('Test NTFS', {'offset': 3, 'sector_size': 512})
+        self.window.partition.addItem('Test NTFS', {'offset': 3, 'sector_size': 512, 'filesystem': 'ntfs'})
         self.window.deep_log.setChecked(True)
         self.window.start_scan()
         self.assertFalse(self.window.deep_log.isEnabled())

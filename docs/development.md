@@ -1,6 +1,6 @@
 # 拾回 0.3.0rc2 开发说明
 
-核心支持 NTFS / 标准 exFAT 镜像及 Windows 卷，桌面采用 PySide6 / Qt Widgets，元数据读取由独立 TSK 4.15.0 CLI 提供。JPEG 解析、只读采集和进度记录使用 Python 标准库，无新增核心依赖；桌面增加 PySide6-Essentials。自己的代码采用 MIT，第三方组件单独按其许可使用，见[第三方声明](../THIRD_PARTY_NOTICES.md)。
+核心支持 NTFS / 标准 exFAT / FAT32 镜像及 Windows 卷入口，桌面采用 PySide6 / Qt Widgets，元数据读取由独立 TSK 4.15.0 进程提供；FAT32 辅助进程复用同一文件系统句柄，避免逐目录重建孤立记录缓存。FAT32 支持元数据恢复及镜像内容深扫；[元数据实现及合成负例](milestones/22-fat32-recovery.md)、[实盘与此前包证据](milestones/23-fat32-usb-portable-package.md)、[镜像内容深扫](milestones/24-fat32-image-content-recovery.md)分别记录。JPEG 解析、只读采集、FAT32 分配位图和进度记录使用 Python 标准库，无新增核心依赖；桌面增加 PySide6-Essentials。自己的代码采用 MIT，第三方组件单独按其许可使用，见[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 本机桌面开发
 
@@ -13,6 +13,8 @@ PYTHONPATH=src .venv/bin/python -B -m recovery_desktop --tsk-bin /absolute/path/
 ```
 
 Windows 开发环境使用 `.venv\Scripts\python.exe`。便携包用户直接运行 `Start-ShiHui.cmd`，无需以上步骤。`RECOVERY_TSK_BIN` 可指定工具目录；打包启动器自动设置它。
+
+Windows FAT32 完整扫描优先使用与 `fls.exe` 同目录、版本一致的 `fat32-scan.exe`。新便携包自带此程序；独立开发环境的构建方法和协议见仓库中的 `tools/native/README.md`，包内副本位于 `native/README.md`。没有辅助程序时保留原 `fls` 路径，但存在大量孤立目录的卷可能重复全盘读取。辅助进程不用于 NTFS、exFAT 或文件内容导出。
 
 PowerShell 开发环境可使用以下命令，TSK 目录替换为本机实际位置：
 
@@ -41,7 +43,9 @@ python3 -B -m recovery_core validate-fixture /path/to/ntfs-fixture-ID --output /
 
 `recover --id <候选ID>` 可以重复，限定目标。CLI 默认单文件上限 1 GiB，可用 `--max-file-bytes` 改变；桌面不采用该默认上限，没有收费额度。实际导出受空间、源文件状态及目标文件系统约束。
 
-`scan --deep-png` 额外扫描所选 NTFS / exFAT 分区的未分配空间，`validate-fixture --deep-png` 在各阶段使用同一选项。默认仍只扫描删除记录。核心 `carving.py` 根据 NTFS `$Bitmap` 或 exFAT 分配位图找到连续未分配范围，只以 PNG 签名、块长度、关键块顺序、IHDR 字段、CRC 和 IEND 判断边界；不读取原件清单或推断原名。内容深度扫描不接受实时卷。
+FAT32 使用同一 `scan / recover / resume-scan` 命令，无需 `--filesystem`。类型由 BPB 几何和数据簇数确认，不依赖 FAT32 文本标签；检查卷长度、FAT 容量、根簇及活动 FAT。元数据候选方法为 `fat32_metadata`、记录号为数字；名称证据记为 `fat32_directory_entry_unverified`，任一路径分量以下划线开头时保守记为 `fat32_name_incomplete` 并清空 `original_path`。预览和导出保留观察路径及警告。FAT32 镜像可启用 `--deep-png --deep-jpeg --deep-office`，JPEG 重组须与 `--deep-jpeg` 同用；`--deep-log` 仍在创建扫描目录前拒绝。实时卷仍不可内容深扫或续扫，应先采集镜像。FAT32 内容深扫及续扫使用 2026-10-27 内容版包或更新源码；2026-10-26 FAT32 包只支持元数据流程，旧 R4 包不支持 FAT32。
+
+`scan --deep-png` 额外扫描所选 NTFS / exFAT / FAT32 分区的未分配空间，`validate-fixture --deep-png` 在其 NTFS/exFAT 各阶段使用同一选项。默认仍只扫描删除记录。核心 `carving.py` 根据 NTFS `$Bitmap`、exFAT 分配位图或 FAT32 的 FAT 项找到连续未分配范围，只以 PNG 签名、块长度、关键块顺序、IHDR 字段、CRC 和 IEND 判断边界；不读取原件清单或推断原名。内容深度扫描不接受实时卷。FAT32 的保守分配策略与独立样本入口见[内容恢复里程碑](milestones/24-fat32-image-content-recovery.md)。
 
 `scan --deep-office` 在所选镜像分区的未分配空间查找连续 DOCX/XLSX。`office.py` 处理空闲区、跨块签名、候选和扫描断点，`ooxml.py` 使用标准库核对 ZIP/OPC 结构；不新增核心依赖。预览与导出重新验证范围、分配状态、结构、类型及 SHA-256，候选仍为 `exported_unverified`。格式边界、资源限制、独立文档验收命令集中维护于 [Office 内容扫描](milestones/18-office-content-recovery.md)。本轮 office 便携包包含该能力，构建后的验收单独记录于 [Office 增强包](milestones/19-office-portable-package.md)。
 
@@ -102,7 +106,7 @@ CLI 退出码：0 为完成（`verify` 还要求全部目标内容匹配且恢�
 
 程序不格式化、修复、锁定、冻结、创建快照或写入源卷。TSK 列表/版本输出与预览保存在内存，回收站索引临时读取使用指定工作目录。启动器禁止字节码写入。Windows 自身仍可能写入活动卷，因此 `live_volume_identity_only` 不等于镜像的 `unchanged` 内容证明。基本 NTFS 卷之外的存储拓扑和真实 Windows 行为仍需验收。
 
-TSK stdout 按预算读取、stderr 最多 1 MiB，同时排空两条管道；超限、超时、取消会终止并回收子进程。单次列表最多 32 MiB，候选最多 100,000，删除目录额外访问最多 2,000。桌面每次 TSK 调用超时 600 秒，CLI 默认 120 秒可调整。
+TSK stdout 按预算读取、stderr 最多 1 MiB，同时排空两条管道；超限、超时、取消会终止并回收子进程。完整扫描的组合根列表最多 64 MiB，单目录列表最多 32 MiB，候选最多 100,000；已发现真实目录按记录号去重，已访问与待处理合计最多 100,000，达到预算明确保留未完成状态。可选 exFAT 卷快速范围仍限 2,000 个目录。桌面 FAT32 卷和 exFAT 卷完整搜索每次 TSK 调用最多 3,600 秒，其他桌面调用为 600 秒，CLI 默认 120 秒可调整。[完整目录遍历与 R4 验收](milestones/21-complete-directory-traversal.md) · [FAT32 实盘超时修复](milestones/23-fat32-usb-portable-package.md)
 
 PNG 以 1 MiB 块搜索、64 KiB 块校验，支持跨读取块边界的签名，但不跨已分配簇拼接。位图上限 64 MiB、单 PNG 上限 256 MiB、块数及签名尝试分别最多 100,000；重复签名解析的总读取预算为分区完整簇字节数的两倍。达到扫描上限报错，不写已完成会话。结构解析不展开图像压缩数据；实际解码由有内存和像素上限的 Qt 预览单独执行。
 
@@ -141,22 +145,22 @@ New-Item -ItemType Directory -Force .\artifacts
 
 [Windows 隔离样本脚本](windows-testing.md)已在管理员会话实际生成样本、执行 Shell 清空并自动验收。四阶段目标数为 0、4、4、8；单独元数据恢复匹配数为 0、4、0、4。增加 PNG 扫描后内容为 0、4、1、5；再启用旧日志后内容、原路径均为 0、4、2、6，另有未计入完整匹配的片段，整轮 `incomplete`。[镜像恢复结果](milestones/07-ntfs-log-recovery.md)
 
-`tools/windows/Invoke-LiveVolumeValidation.ps1` 对现有合成样本创建只读 VHD 副本，通过实际“选择磁盘”入口扫描、预览、导出和重开，再与同阶段 raw 镜像和独立原件比较。它还检查同盘输出及卸载后的访问拒绝，最终核对源文件摘要和已有磁盘/分区清单。开发环境直接删除目标匹配 4/4；历史 `ShiHui-0.2.0-volume-validation` 包清空回收站后的普通扫描匹配 4/8，均与相应镜像基线一致。此处 `passed` 指流程和保护检查通过，恢复匹配数单列；真实物理介质仍待覆盖。[命令与证据](milestones/09-live-volume-validation.md)
+`tools/windows/Invoke-LiveVolumeValidation.ps1` 对现有合成样本创建只读 VHD 副本，通过实际“选择磁盘”入口扫描、预览、导出和重开，再与同阶段 raw 镜像和独立原件比较。它还检查同盘输出及卸载后的访问拒绝，最终核对源文件摘要和已有磁盘/分区清单。开发环境直接删除目标匹配 4/4；历史 `ShiHui-0.2.0-volume-validation` 包清空回收站后的普通扫描匹配 4/8，均与相应镜像基线一致。此处 `passed` 指流程和保护检查通过，恢复匹配数单列。[命令与证据](milestones/09-live-volume-validation.md)记录该阶段的虚拟卷范围；后续专用物理 USB 已完成受控删除恢复实验，独立见 [USB 实盘验收](milestones/20-physical-usb-validation.md)和 [R4 全范围验收](milestones/21-complete-directory-traversal.md)，实际拔盘、故障盘等场景仍待覆盖。
 
 ## 构建 Windows 便携包
 
-可在 macOS、Linux 或 Windows 组装，无需交叉编译；必须使用锁定的 Windows 归档，不能把主机的虚拟环境复制进去。
+当前完整包在 Windows 上构建，需要已安装 Visual Studio C++ Build Tools（x86/x64 工具）和 Windows SDK。构建器以现有 x86 TSK 静态库及官方头文件编译 FAT32 辅助进程；本轮实测 MSVC 19.44、SDK 10.0.26100。Python/Qt 仍使用锁定的 Windows 归档，不能把主机的虚拟环境复制进去。编译器版本与摘要会记录，但未锁定唯一工具链；同字节复现只对已经验证的工具链成立。
 
-```sh
-python3 tools/fetch_windows_runtime.py
-python3 tools/build_windows_bundle.py --output dist/ShiHui-0.3.0rc2-office-20261024-windows-x64
-.venv/bin/python tools/audit_windows_pe.py dist/ShiHui-0.3.0rc2-office-20261024-windows-x64 --output artifacts/windows-pe-audit.json
-python3 dist/ShiHui-0.3.0rc2-office-20261024-windows-x64/check_package.py
+```powershell
+.\.venv\Scripts\python.exe tools\fetch_windows_runtime.py
+.\.venv\Scripts\python.exe -B tools\build_windows_bundle.py --output dist\ShiHui-0.3.0rc2-fat32-content-20261027-windows-x64
+.\.venv\Scripts\python.exe tools\audit_windows_pe.py dist\ShiHui-0.3.0rc2-fat32-content-20261027-windows-x64 --output artifacts\windows-pe-audit.json
+.\dist\ShiHui-0.3.0rc2-fat32-content-20261027-windows-x64\runtime\python.exe -B .\dist\ShiHui-0.3.0rc2-fat32-content-20261027-windows-x64\check_package.py
 ```
 
 `tools/runtime-lock.json` 记录版本、来源、长度、SHA-256、选用模块和对应源码。下载器只下载构建依赖，软件恢复过程中不联网。错误归档或 `.incomplete` 文件会保留并报错，检查后移走该文件再重试。
 
-离线构建器核对全部归档，创建新的 `dist` 目录与 ZIP，加入启动器、应用源码、使用说明、隔离样本生成及串联验收脚本、第三方对应源码/许可和逐文件清单。不含测试镜像、恢复数据、开发路径或虚拟环境。输出已存在时用 `--output` 指定新名称。已发布的原始 0.2.0 包没有本轮新增入口，需要从当前源码重新构建。
+离线构建器核对全部归档，创建新的 `dist` 目录与 ZIP，加入启动器、应用源码、使用说明、隔离样本生成及串联验收脚本、第三方对应源码/许可和逐文件清单。`native/` 包含辅助程序源码、构建脚本及 `fat32-helper-build.json`，后者记录本机构建路径、编译器和输入输出摘要。不含测试镜像、恢复数据或开发虚拟环境。输出已存在时用 `--output` 指定新名称。已发布的原始 0.2.0 包没有本轮新增入口，需要从当前源码重新构建。
 
 `audit_windows_pe.py` 需 `[audit]` 开发依赖，静态核对 PE 位数及导入库。Python/Qt 是 x64，TSK 是单独的 x86 进程，运行库分开放置；此检查不能证明 Windows 动态加载行为。`check_package.py` 在非 Windows 仅核对清单，在 Windows 还实际启动 Qt 和 TSK。
 

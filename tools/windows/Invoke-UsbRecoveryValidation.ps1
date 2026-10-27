@@ -18,7 +18,7 @@ param(
     [Parameter(Mandatory=$true)][long]$PartitionOffset,
     [Parameter(Mandatory=$true)][long]$PartitionBytes,
     [Parameter(Mandatory=$true)][ValidatePattern('^[D-Z]$')][string]$DriveLetter,
-    [Parameter(Mandatory=$true)][ValidateSet('NTFS','exFAT')][string]$FileSystem,
+    [Parameter(Mandatory=$true)][ValidateSet('NTFS','exFAT','FAT32')][string]$FileSystem,
     [Parameter(Mandatory=$true)][string]$OutputParent,
     [Parameter(Mandatory=$true)][string]$Python,
     [Parameter(Mandatory=$true)][string]$TskBin,
@@ -82,6 +82,21 @@ function Save-UsbJson([string]$Name, $Value) {
     [IO.File]::WriteAllText((Join-Path $usbRun $Name), ($Value | ConvertTo-Json -Depth 16), $usbUtf8)
 }
 
+function Get-Fat32FormatArguments($Volume) {
+    $volumeGuid = [string]$Volume.UniqueId
+    if ($volumeGuid -notmatch '^\\\\\?\\Volume\{[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}\\$') {
+        throw 'FAT32 format requires the checked volume GUID.'
+    }
+    if ($usbLabel -notmatch '^USB[0-9a-f]{8}$') { throw 'Invalid FAT32 fixture label.' }
+    if ($DriveLetter -notmatch '^[D-Z]$' -or [string]$Volume.DriveLetter -ne $DriveLetter) {
+        throw 'FAT32 format drive letter differs from the checked volume.'
+    }
+    # format.com on some Windows builds rejects a volume GUID argument.
+    # Use its documented drive syntax, with the GUID and entire disk/partition
+    # mapping checked again immediately before launching the command.
+    return @(($DriveLetter + ':'), '/FS:FAT32', '/Q', '/A:32K', ('/V:' + $usbLabel), '/Y')
+}
+
 function Invoke-UsbPython([string]$Name, [string[]]$Arguments) {
     $previous = $ErrorActionPreference
     try {
@@ -126,6 +141,9 @@ $usbGenerator = Assert-HostPath (Join-Path $usbRepo 'tools\usb_fixture.py')
 $usbHelper = Assert-HostPath (Join-Path $usbRepo 'tools\usb_recovery_validation.py')
 if ($DocxOriginal) { $DocxOriginal = Assert-HostPath $DocxOriginal }
 if ($XlsxOriginal) { $XlsxOriginal = Assert-HostPath $XlsxOriginal }
+if ($FileSystem -eq 'FAT32' -and (-not $DocxOriginal -or -not $XlsxOriginal)) {
+    throw 'FAT32 acceptance requires independent DOCX and XLSX originals.'
+}
 $preflight = [ordered]@{disk_number=$usbExpectedNumber; serial_number=$SerialNumber; unique_id=$UniqueId; friendly_name=$FriendlyName;
     disk_bytes=$DiskBytes; partition_offset=$PartitionOffset; partition_bytes=$PartitionBytes; mount=$usbRoot; requested_filesystem=$FileSystem}
 if (-not $FormatAndTest) { $preflight | ConvertTo-Json -Depth 4; exit 0 }
@@ -145,15 +163,46 @@ try {
     $generateArgs = @('-X','utf8','-B',$usbGenerator,'--output',$originals)
     if ($DocxOriginal) { $generateArgs += @('--docx',$DocxOriginal) }
     if ($XlsxOriginal) { $generateArgs += @('--xlsx',$XlsxOriginal) }
+    if ($FileSystem -eq 'FAT32') { $generateArgs += '--fat32' }
     Invoke-UsbPython 'generate' $generateArgs
     $reference = Join-Path $originals 'reference.manifest.json'
     $manifest = Get-Content -LiteralPath $reference -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($manifest.schema_version -ne 1 -or @($manifest.files).Count -lt 8) { throw 'Original manifest invalid.' }
     foreach ($entry in $manifest.files) { $null = Get-SamplePath $entry.original_path }
+    $sampleBytes = ($manifest.files | Measure-Object -Property size -Sum).Sum
+    if ($sampleBytes + 32MB -gt $PartitionBytes) { throw 'The existing partition cannot hold the independent fixture and its safety margin.' }
+    if ($FileSystem -eq 'FAT32') {
+        $usbFormat = Join-Path $env:SystemRoot 'System32\format.com'
+        if (-not (Test-Path -LiteralPath $usbFormat -PathType Leaf)) { throw 'Windows format.com is unavailable.' }
+        $formatHelp = & $usbFormat /? 2>&1 | Out-String
+        $formatHelpCode = $LASTEXITCODE
+        # Localized Windows help translates switch names (for example /Y).
+        # Keep diagnostics, but let the actual command parser accept or reject
+        # the fixed arguments; a nonzero formatting exit always stops the run.
+        [IO.File]::WriteAllText((Join-Path $usbRun 'format-help.log'), $formatHelp, $usbUtf8)
+        if ($formatHelpCode -ne 0) { throw 'Could not query the Windows format command.' }
+    }
     $targetVolume = Assert-UsbTarget
     $workflow.format_started = $true
     Save-UsbJson 'workflow.json' $workflow
-    $null = $targetVolume | Format-Volume -FileSystem $FileSystem -NewFileSystemLabel $usbLabel -Force -Confirm:$false
+    if ($FileSystem -eq 'FAT32') {
+        $formatArgs = Get-Fat32FormatArguments $targetVolume
+        $formatGuid = [string]$targetVolume.UniqueId
+        $targetVolume = Assert-UsbTarget
+        if ([string]$targetVolume.UniqueId -ne $formatGuid -or
+            [string]$targetVolume.DriveLetter -ne $DriveLetter) { throw 'FAT32 volume mapping changed before formatting.' }
+        $previous = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & $usbFormat @formatArgs 2>&1 | ForEach-Object { $_.ToString() } | Out-File -LiteralPath (Join-Path $usbRun 'format.log') -Encoding UTF8
+            $formatCode = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $previous }
+        $workflow.format_exit_code = $formatCode
+        Save-UsbJson 'workflow.json' $workflow
+        if ($formatCode -ne 0) { throw "FAT32 format failed with exit $formatCode; see format.log. No retry or partition changes were made." }
+    } else {
+        $null = $targetVolume | Format-Volume -FileSystem $FileSystem -NewFileSystemLabel $usbLabel -Force -Confirm:$false
+    }
     $workflow.format_completed = $true
     Save-UsbJson 'workflow.json' $workflow
     $null = Assert-UsbTarget -Formatted
@@ -193,7 +242,7 @@ try {
     $workflow.samples_deleted = $true
     $volume = Assert-UsbTarget -Formatted -Marker
     $sourceIdentity = @{kind='windows_volume'; mount=$usbRoot; path=('\\.\' + $DriveLetter + ':'); guid=[string]$volume.UniqueId;
-        size=$PartitionBytes; disk_numbers=@($usbExpectedNumber); disk_ids=@($UniqueId); sector_size=512; system=$false; label=$usbLabel; filesystem=$FileSystem}
+        size=$PartitionBytes; disk_numbers=@($usbExpectedNumber); disk_ids=@($UniqueId); sector_size=512; system=$false; label=[string]$volume.FileSystemLabel; filesystem=$FileSystem}
     $plan = @{schema_version=1; kind='physical_usb_fixture'; fixture_id=$usbFixtureId; filesystem=$FileSystem; source=$sourceIdentity;
         marker=$usbMarker; reference_manifest=$reference; originals_directory=$originals; target_count=@($manifest.files).Count;
         disk_guard=@{number=$usbExpectedNumber; friendly_name=$FriendlyName; serial_number=$SerialNumber; unique_id=$UniqueId; size=$DiskBytes; sector_size=512; bus_type='USB'}}

@@ -7,7 +7,7 @@ import zipfile
 from xml.etree import ElementTree
 
 from .common import RecoveryError, check_identity, read_json
-from .service import _validate_candidates, extract_candidate
+from .service import _validate_candidates, extract_candidate, validate_geometry
 from .windows import ensure_safe_locations
 
 MAX_PREVIEW_BYTES = 32 * 1024 * 1024
@@ -76,6 +76,9 @@ def preview(session: Path, candidate_id: str, backend) -> dict:
         raise RecoveryError("恢复引擎版本已变化，请重新扫描。")
     check_identity(report["source"])
     ensure_safe_locations(report["source"], session)
+    if (item.get("recovery_method") == "fat32_metadata"
+            and report["source"].get("kind") != "windows_volume"):
+        validate_geometry(Path(report["source"]["path"]), report["offset"], report["sector_size"])
     with io.BytesIO() as output:
         extract_candidate(Path(report["source"]["path"]), report["offset"], report["sector_size"],
                           item, output, backend=backend)
@@ -94,6 +97,8 @@ def preview(session: Path, candidate_id: str, backend) -> dict:
             info = item["ntfs_log"]
             result["note"] = (f"不完整片段：原文件 {info['original_size']} 字节，从字节 {info['file_offset']} 开始，"
                               f"本片段 {item['size']} 字节。 " + result["note"])
+    if item.get("recovery_method") == "fat32_metadata":
+        result["note"] = "FAT32 删除记录提取，簇链和名称可能不完整；可预览不代表与原件一致。 " + result["note"]
     result.update(candidate_id=candidate_id, size=len(data), expected_size=item["size"])
     if len(data) != item["size"]:
         result["note"] = "读取长度与记录不同，内容可能不完整。 " + result["note"]
