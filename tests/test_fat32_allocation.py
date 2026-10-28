@@ -90,14 +90,17 @@ class Fat32AllocationTests(unittest.TestCase):
             self.assertTrue(self.allocated(bitmap, 121))
             self.assertFalse(self.allocated(bitmap, 122))
 
-    def test_nonmirrored_fat0_ignores_inactive_copy(self):
-        volume = self.change_flags(0x80)
-        self.assertFalse(volume.mirrored)
+    def test_nonmirrored_selected_fat_ignores_inactive_copy(self):
         self.set_entries({120: 0, 121: 0x0fffffff}, tables=(0,))
         self.set_entries({120: 0x0fffffff, 121: 0}, tables=(1,))
-        bitmap = fat32_bitmap(self.image, volume)
-        self.assertFalse(self.allocated(bitmap, 120))
-        self.assertTrue(self.allocated(bitmap, 121))
+        for active in (0, 1):
+            with self.subTest(active=active):
+                volume = self.change_flags(0x80 | active)
+                self.assertFalse(volume.mirrored)
+                self.assertEqual(volume.active_fat, active)
+                bitmap = fat32_bitmap(self.image, volume)
+                self.assertEqual(self.allocated(bitmap, 120), active == 1)
+                self.assertEqual(self.allocated(bitmap, 121), active == 0)
 
     def test_root_cluster_comes_from_bpb_not_a_fixed_first_cluster(self):
         with self.image.open("r+b") as stream:
@@ -226,15 +229,17 @@ class Fat32AllocationTests(unittest.TestCase):
         with task_scope(control):
             self.assertEqual(len(fat32_bitmap(self.image, self.volume)), 8192)
 
-    def test_nonfirst_active_fat_and_large_clusters_remain_unsupported(self):
-        with self.image.open("r+b") as stream:
-            stream.seek(40)
-            stream.write(struct.pack("<H", 0x81))
-        with self.assertRaisesRegex(RecoveryError, "活动 FAT"):
-            geometry(self.image, 0, 512)
-        self.change_flags(0)
+    def test_large_cluster_claim_requires_corresponding_data_region(self):
+        self.change_flags(0x81)
+        self.assertEqual(geometry(self.image, 0, 512).cluster_size, 512)
         with self.image.open("r+b") as stream:
             stream.seek(13)
+            stream.write(bytes([128]))
+        # The invalid primary now has a valid original backup. Its geometry,
+        # not the damaged large-cluster claim, must govern reads.
+        self.assertEqual(geometry(self.image, 0, 512).cluster_size, 512)
+        with self.image.open("r+b") as stream:
+            stream.seek(6 * 512 + 13)
             stream.write(bytes([128]))
         with self.assertRaises(RecoveryError):
             geometry(self.image, 0, 512)

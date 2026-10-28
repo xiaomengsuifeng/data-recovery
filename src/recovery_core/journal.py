@@ -7,13 +7,24 @@ import os
 import tempfile
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 
 from .common import RecoveryError
 
 _stage = ContextVar("scan_stage", default=None)
 _SCALAR_TYPES = frozenset((str, int, float, bool, type(None)))
 _MISSING = object()
+
+
+@dataclass
+class _Stage:
+    state: dict
+    name: str
+    path: Path
+    published_at: float | None = None
+    deferred: bool = False
 
 
 def _snapshot(value, memo=None):
@@ -103,26 +114,42 @@ def exclusive_job(directory: Path):
 
 def partial() -> dict | None:
     context = _stage.get()
-    return _snapshot(context[0]["stages"].get(context[1], {}).get("partial")) if context else None
+    return _snapshot(context.state["stages"].get(context.name, {}).get("partial")) if context else None
 
 
-def save_partial(value: dict):
+def save_partial(value: dict, *, min_interval: float = 0):
+    """Keep each safe block in memory; optionally coalesce durable publications."""
     context = _stage.get()
     if context:
-        state, name, path = context
-        state["stages"][name] = {"partial": _snapshot(value)}
-        atomic_json(path, state)
+        context.state["stages"][context.name] = {"partial": _snapshot(value)}
+        if (min_interval > 0 and context.published_at is not None
+                and monotonic() - context.published_at < min_interval):
+            context.deferred = True
+            return
+        # A failed publication must propagate without immediately retrying it
+        # from run_stage's exception handler.
+        context.deferred = False
+        atomic_json(context.path, context.state)
+        context.published_at = monotonic()
 
 
 def run_stage(state: dict, name: str, path: Path | None, function):
     if name in state["stages"] and "result" in state["stages"][name]:
         return _snapshot(state["stages"][name]["result"])
-    token = _stage.set((state, name, path) if path else None)
+    context = _Stage(state, name, path) if path else None
+    token = _stage.set(context)
     try:
         value = function()
+        result = _snapshot(value)
+    except BaseException:
+        # Cancellation can occur inside the next block: only the last complete
+        # block's isolated snapshot is safe to publish and resume.
+        if context and context.deferred:
+            atomic_json(path, state)
+        raise
     finally:
         _stage.reset(token)
-    state["stages"][name] = {"result": _snapshot(value)}
+    state["stages"][name] = {"result": result}
     if path:
         atomic_json(path, state)
     return value

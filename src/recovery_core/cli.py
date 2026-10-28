@@ -19,18 +19,19 @@ def positive(value: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="NTFS / exFAT / FAT32 恢复与只读镜像采集")
+    parser = argparse.ArgumentParser(description="NTFS / exFAT / FAT12 / FAT16 / FAT32 恢复与只读镜像采集")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     doctor = commands.add_parser("doctor", help="检查外部 TSK 工具")
-    scan_parser = commands.add_parser("scan", help="扫描 NTFS / exFAT / FAT32 镜像中的删除候选",
-                                     description="NTFS / exFAT / FAT32 镜像支持 PNG/JPEG/DOCX/XLSX 内容深扫；旧日志恢复仅支持 NTFS。")
+    scan_parser = commands.add_parser("scan", help="扫描 NTFS / exFAT / FAT12 / FAT16 / FAT32 镜像中的删除候选",
+                                     description="NTFS / exFAT / FAT12 / FAT16 / FAT32 镜像支持 PNG/JPEG/DOCX/XLSX 内容深扫；旧日志恢复仅支持 NTFS。")
     scan_parser.add_argument("image", type=Path)
     scan_parser.add_argument("--output", type=Path, required=True, help="新的扫描会话目录")
     scan_parser.add_argument("--offset", type=int, default=0, help="文件系统起始扇区")
     scan_parser.add_argument("--sector-size", type=int, choices=(512, 1024, 2048, 4096), default=512)
     scan_parser.add_argument("--max-candidates", type=positive, default=10000)
     scan_parser.add_argument("--deep-png", action="store_true", help="额外扫描未分配空间中的连续 PNG；原名与路径未知")
+    scan_parser.add_argument("--reassemble-png", action="store_true", help="尝试有界 PNG 两片段重组，结果仍需核对")
     scan_parser.add_argument("--deep-log", action="store_true", help="从旧 NTFS 日志恢复复用记录的数据；缺口标为片段，仅部分日志格式")
     scan_parser.add_argument("--deep-jpeg", action="store_true", help="查找未分配空间中的 JPEG")
     scan_parser.add_argument("--reassemble-jpeg", action="store_true", help="尝试有界的 JPEG 碎片重组，结果需要逐张核对")
@@ -92,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "scan":
                 report = scan(args.image, args.output, backend=backend, offset=args.offset,
                               sector_size=args.sector_size, max_candidates=args.max_candidates,
-                              deep_png=args.deep_png, deep_log=args.deep_log,
+                              deep_png=args.deep_png or args.reassemble_png, reassemble_png=args.reassemble_png, deep_log=args.deep_log,
                               deep_jpeg=args.deep_jpeg or args.reassemble_jpeg, reassemble_jpeg=args.reassemble_jpeg,
                               deep_office=args.deep_office)
                 result = {"status": report["status"], "candidate_count": report["candidate_count"],

@@ -1,8 +1,8 @@
-"""Conservative PNG carving from unallocated NTFS/exFAT/FAT32 image clusters.
+"""Conservative PNG carving from unallocated NTFS/exFAT/FAT image clusters.
 
 Only the affected image and its allocation metadata are inputs. PNG chunk framing
 and CRCs establish a byte range, never an original filename or content match.
-This is not a PNG decoder, fragmented-file reconstruction, or log recovery.
+Optional two-fragment reconstruction is bounded; this is not a PNG decoder.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from pathlib import Path
 from .common import RecoveryError
 from .control import checkpoint, progress
 from .filesystems import identify, exfat_geometry, exfat_bitmap, fat32_geometry, fat32_bitmap
+from .legacy_fat import legacy_fat_geometry, legacy_fat_bitmap
 from .partitions import validate_partition_bounds
 from .journal import partial, save_partial
 
@@ -52,6 +53,10 @@ def geometry(image: Path, offset: int, sector_size: int) -> Geometry:
         value = fat32_geometry(image, offset, sector_size)
         validate_partition_bounds(image, offset, sector_size)
         return Geometry(value.start, value.cluster_size, value.cluster_count)
+    if filesystem in ("fat12", "fat16"):
+        value = legacy_fat_geometry(image, offset, sector_size)
+        validate_partition_bounds(image, offset, sector_size)
+        return Geometry(value.start, value.cluster_size, value.cluster_count)
     with image.open("rb") as stream:
         stream.seek(offset * sector_size)
         boot = stream.read(512)
@@ -78,6 +83,11 @@ def allocation_bitmap(image: Path, offset: int, sector_size: int, volume: Geomet
         if volume != Geometry(value.start, value.cluster_size, value.cluster_count):
             raise RecoveryError("FAT32 allocation geometry changed; content scanning refused.")
         return fat32_bitmap(image, value)
+    if filesystem in ("fat12", "fat16"):
+        value = legacy_fat_geometry(image, offset, sector_size)
+        if volume != Geometry(value.start, value.cluster_size, value.cluster_count):
+            raise RecoveryError("FAT allocation geometry changed; content scanning refused.")
+        return legacy_fat_bitmap(image, value)
     # NTFS $Bitmap is MFT record 6, with one low-bit-first bit per cluster.
     # Its data attribute is rounded to an eight-byte boundary by Windows.
     required = (volume.cluster_count + 7) // 8
@@ -245,12 +255,15 @@ def observed_path(start: int) -> str:
     return f"/Carved/PNG/png_{start:016x}.png"
 
 
-def scan_png(image: Path, offset: int, sector_size: int, *, backend, max_candidates: int):
+def scan_png(image: Path, offset: int, sector_size: int, *, backend, max_candidates: int, reassemble=False):
+    if type(reassemble) is not bool:
+        raise RecoveryError("Invalid PNG reconstruction option.")
     volume = geometry(image, offset, sector_size)
     progress("carving", message="读取文件系统未分配空间信息")
     bitmap = allocation_bitmap(image, offset, sector_size, volume, backend)
     candidates = []
     scanned_bytes = attempts = 0
+    ambiguous = limited = 0
     # Bound repeated parsing of overlapping false signatures to two volume
     # reads, in addition to the single pass searching unallocated clusters.
     budget = [2 * (volume.end - volume.start)]
@@ -258,16 +271,22 @@ def scan_png(image: Path, offset: int, sector_size: int, *, backend, max_candida
     cursor = volume.start
     accepted_end = volume.start
     if saved is not None:
+        if saved.get("reassemble", False) != reassemble:
+            raise RecoveryError("PNG reconstruction option differs from its checkpoint.")
+        ambiguous, limited = saved.get("ambiguous", 0), saved.get("limited", 0)
         candidates, cursor, accepted_end = saved["candidates"], saved["cursor"], saved["accepted_end"]
         scanned_bytes, attempts, budget[0] = saved["scanned_bytes"], saved["attempts"], saved["budget"]
         if (not isinstance(candidates, list) or len(candidates) > max_candidates
-                or any(type(n) is not int for n in (cursor, accepted_end, scanned_bytes, attempts, budget[0]))
+                or any(type(n) is not int for n in (cursor, accepted_end, scanned_bytes, attempts, budget[0], ambiguous, limited))
+                or not 0 <= ambiguous <= attempts or not 0 <= limited <= attempts
                 or not volume.start <= cursor <= volume.end or not volume.start <= accepted_end <= volume.end
                 or not 0 <= attempts <= MAX_SIGNATURE_CHECKS or not 0 <= scanned_bytes <= volume.end - volume.start
                 or not 0 <= budget[0] <= 2 * (volume.end - volume.start)):
             raise RecoveryError("Invalid PNG scan checkpoint.")
         for item in candidates:
             validate_candidate(item)
+            if item["carving"].get("reconstructed") and not reassemble:
+                raise RecoveryError("Reconstructed PNG is inconsistent with its checkpoint options.")
     with image.open("rb") as stream:
         for start, end in free_runs(bitmap, volume):
             if cursor >= end:
@@ -298,8 +317,17 @@ def scan_png(image: Path, offset: int, sector_size: int, *, backend, max_candida
                         raise RecoveryError("PNG signature count limit exceeded; scan incomplete.")
                     try:
                         info = inspect_png(stream, absolute, end, budget=budget)
+                        spans = None
                     except InvalidPng:
-                        continue
+                        if not reassemble:
+                            continue
+                        from .png_fragments import reconstruct
+                        result, uncertain, bounded = reconstruct(stream, absolute, end, volume, bitmap, budget)
+                        ambiguous += int(uncertain)
+                        limited += int(bounded)
+                        if result is None:
+                            continue
+                        info, spans = result
                     if len(candidates) >= max_candidates:
                         raise RecoveryError("PNG carving exceeds --max-candidates; increase it explicitly.")
                     candidates.append({
@@ -312,15 +340,23 @@ def scan_png(image: Path, offset: int, sector_size: int, *, backend, max_candida
                         "warnings": ["按 PNG 内容生成名称，原文件名与目录未知。",
                                      "块结构与 CRC 通过，尚未证明与删除前内容一致；可能与其他候选重复，或是文件内嵌图片。"],
                     })
-                    accepted_end = absolute + info["size"]
+                    if spans is not None:
+                        candidates[-1]["carving"].update(extents=spans, reconstructed=True)
+                        candidates[-1]["warnings"].append("此 PNG 由有界搜索的两片段重组，CRC 不证明原件一致，请核对图像内容。")
+                    accepted_end = absolute + (spans[0][1] if spans else info["size"])
                 tail = data[-7:]
                 position += len(block)
                 save_partial(dict(candidates=candidates, cursor=position, accepted_end=accepted_end,
-                                  scanned_bytes=scanned_bytes, attempts=attempts, budget=budget[0]))
+                                  scanned_bytes=scanned_bytes, attempts=attempts, budget=budget[0],
+                                  reassemble=reassemble, ambiguous=ambiguous, limited=limited), min_interval=1)
     progress("carving", volume.end - volume.start, volume.end - volume.start, "PNG 内容扫描完成")
     return candidates, {"status": "completed", "format": "png", "scope": identify(image, offset, sector_size) + "_unallocated_clusters",
                         "candidate_count": len(candidates), "scanned_bytes": scanned_bytes,
-                        "signature_checks": attempts, "max_file_bytes": MAX_PNG_BYTES}
+                        "signature_checks": attempts, "max_file_bytes": MAX_PNG_BYTES,
+                        "reconstructed_count": sum(bool(c["carving"].get("reconstructed")) for c in candidates),
+                        "ambiguous_headers": ambiguous, "limited_searches": limited,
+                        "reconstruction_scope": "two cluster-aligned fragments; 8 head boundaries, 128 nearby tails, 8 MiB" if reassemble else "disabled",
+                        "warnings": [f"PNG 两片段搜索有界：歧义跳过 {ambiguous} 项，达到搜索边界 {limited} 次；结果仍待原件核对。"] if reassemble else []}
 
 
 def validate_candidate(candidate: dict) -> None:
@@ -336,6 +372,9 @@ def validate_candidate(candidate: dict) -> None:
             or not isinstance(info.get("sha256"), str) or not re.fullmatch("[0-9a-f]{64}", info["sha256"])
             or info.get("allocation") != "unallocated_clusters" or info.get("validation") != "chunk_structure_and_crc"):
         raise RecoveryError("Invalid or unsupported PNG carving candidate.")
+    if "extents" in info or "reconstructed" in info:
+        from .png_fragments import validate_extents
+        validate_extents(info, candidate["size"])
 
 
 def extract_png(image: Path, offset: int, sector_size: int, candidate: dict, output, *, backend) -> None:
@@ -344,9 +383,19 @@ def extract_png(image: Path, offset: int, sector_size: int, candidate: dict, out
     start = candidate["carving"]["image_offset"]
     end = start + candidate["size"]
     bitmap = allocation_bitmap(image, offset, sector_size, volume, backend)
-    if not _unallocated(bitmap, volume, start, end):
-        raise RecoveryError("PNG byte range is outside unallocated source clusters; rescan the image.")
+    spans = candidate["carving"].get("extents", [[start, candidate["size"]]])
+    for at, amount in spans:
+        if not _unallocated(bitmap, volume, at, at + amount):
+            raise RecoveryError("PNG byte range is outside unallocated source clusters; rescan the image.")
+    if len(spans) == 2:
+        if ((spans[0][0] + spans[0][1] - volume.start) % volume.cluster_size
+                or (spans[1][0] - volume.start) % volume.cluster_size):
+            raise RecoveryError("PNG reconstruction does not follow cluster boundaries.")
     with image.open("rb") as stream:
+        if len(spans) == 2:
+            from .png_fragments import ExtentReader
+            stream = ExtentReader(stream, spans)
+            start, end = 0, candidate["size"]
         try:
             info = inspect_png(stream, start, end)
         except InvalidPng as exc:

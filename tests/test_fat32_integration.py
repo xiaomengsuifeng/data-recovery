@@ -137,8 +137,10 @@ class Fat32IntegrationTests(unittest.TestCase):
             result = results[name]
             actual = (output / result["saved_path"]).read_bytes()
             matches = hashlib.sha256(actual).hexdigest() == target["sha256"]
-            self.assertEqual(matches, target["expectation"] == "match", name)
-            if target["expectation"] != "partial":
+            # This mock intentionally models the old icat-only extraction path.
+            retained = name.endswith("/retained-chain.txt")
+            self.assertEqual(matches, target["expectation"] == "match" and not retained, name)
+            if not retained:
                 self.assertEqual(result["status"], "exported_unverified")
         with self.image.open("rb") as source:
             self.assertEqual(hashlib.file_digest(source, "sha256").hexdigest(), digest)
@@ -167,7 +169,7 @@ class Fat32IntegrationTests(unittest.TestCase):
         self.assertEqual(report["candidate_count"], 8)
         self.assertEqual(fat32_geometry(image, 128, 512).origin, 128 * 512)
 
-    def test_nonfirst_active_fat_rejected_before_backend_and_output(self):
+    def test_nonfirst_active_fat_requires_enhanced_helper_before_output(self):
         create_fixture(self.root / "active-one", active_fat=1)
         with self.assertRaisesRegex(RecoveryError, "活动 FAT"):
             scan(self.root / "active-one" / "fat32.img", self.root / "rejected", backend=self.backend)

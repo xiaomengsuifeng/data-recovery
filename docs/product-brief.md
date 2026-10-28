@@ -1,6 +1,6 @@
 # 第一版产品范围与开发前决策
 
-更新日期：2026-10-27。本项目采用开源模式，面向 Windows 普通用户的误删文件恢复任务。当前 0.3.0rc2 FAT32 包在首版 NTFS 范围上提供 exFAT、FAT32 元数据恢复、NTFS/exFAT 镜像的 PNG/JPEG/Office 内容扫描、有界 JPEG 重组、只读镜像采集和中断续接，并完成专用 USB 删除恢复及完整目录遍历验收。2026-10-27 内容版包另增 FAT32 镜像内容扫描，包内验收以 ZIP 旁的外置报告为准。历史扩展范围见[扩展软件验收](milestones/11-extended-software.md)，此前包交付见 [FAT32 实盘与便携包验收](milestones/23-fat32-usb-portable-package.md)。
+更新日期：2026-10-28。本项目采用开源模式，面向 Windows 普通用户的误删文件恢复任务。当前 0.3.0rc2 支持 NTFS/exFAT/FAT12/16/32 元数据恢复及镜像 PNG/JPEG/Office 内容扫描、有界 PNG/JPEG 重组、只读镜像采集和中断续接。新增 FAT12/16、FAT32 备用引导只读解释与 PNG 两片段重组的范围、独立验证及交付记录见 [FAT 扩展说明](milestones/27-fat-extensions.md)，最终包内验收以 ZIP 旁的外置报告为准。历史残留簇链、活动 FAT 与大簇支持见 [FAT32 增强说明](milestones/26-fat32-enhanced-recovery.md)，此前实盘包见 [FAT32 实盘与便携包验收](milestones/23-fat32-usb-portable-package.md)。
 
 ## 已确定的定位
 
@@ -41,7 +41,7 @@
 ## 用户操作流程
 
 1. 选择文件原来所在的位置或磁盘。
-2. 可选填写记得的名称或文件类型；记不清也能开始查找。
+2. 可选填写记得的名称、原路径关键词或文件类型；记不清也能开始查找。条件仅筛选本次查找结果，底层扫描范围不变，结果页可随时清除或修改。
 3. 扫描并展示候选文件，保留原位置等可获得的信息。
 4. 按名称、类型、路径等筛选，预览可支持的内容。
 5. 选择需要保存的文件与目标位置，完成免费导出。
@@ -71,7 +71,9 @@ Windows 真机验证、依赖许可核对和安装包/签名准备安排在对�
 
 ## 当前交付与后续顺序
 
-2026-10-26 补充 FAT32 元数据恢复，真实 TSK 合成镜像及桌面验收见 [FAT32 里程碑](milestones/22-fat32-recovery.md)。专用 FAT32 USB 删除后 12/12 内容匹配、11/12 原路径匹配，短名首字符未知；新包独立交付，既有 R4 包保持冻结。[实盘与交付证据](milestones/23-fat32-usb-portable-package.md)。2026-10-27 源码加入 FAT32 镜像 PNG/JPEG/DOCX/XLSX 内容深扫，支持范围和本轮验收集中记录于[内容恢复里程碑](milestones/24-fat32-image-content-recovery.md)；后续补齐管理员回归并形成[内容版便携包](milestones/25-fat32-content-portable-package.md)。更强的碎片提取仍为后续工作。
+2026-10-28 用户确认本轮完成“当前产品约定的全部功能与软件验收”。首页可选条件已补齐，取消/失败保留输入，打开其他记录不继承条件；本轮源码严格回归、原生界面与新便携包验收统一见 [软件收尾记录](milestones/28-software-closure.md)。真实故障介质、物理拔盘等外部条件和公开发布不计入本轮软件完成标准。
+
+2026-10-26 补充 FAT32 元数据恢复，真实 TSK 合成镜像及桌面验收见 [FAT32 里程碑](milestones/22-fat32-recovery.md)。专用 FAT32 USB 删除后 12/12 内容匹配、11/12 原路径匹配，短名首字符未知；新包独立交付，既有 R4 包保持冻结。[实盘与交付证据](milestones/23-fat32-usb-portable-package.md)。2026-10-27 源码加入 FAT32 镜像 PNG/JPEG/DOCX/XLSX 内容深扫，支持范围和本轮验收集中记录于[内容恢复里程碑](milestones/24-fat32-image-content-recovery.md)；后续补齐管理员回归并形成[内容版便携包](milestones/25-fat32-content-portable-package.md)。本轮增强版进一步补齐残留簇链提取、活动 FAT1 和大簇读取；簇链清零后的任意碎片重建仍不在支持范围，见[增强说明](milestones/26-fat32-enhanced-recovery.md)。
 
 1. 首版 NTFS 软件范围已完成，以 0.2.1rc1 候选包交付，附源码、许可、使用说明和验证工具；238 项管理员自动测试全部通过。[软件收尾与交付边界](milestones/10-software-completion.md)
 2. Windows 11 原生镜像流程、只读虚拟卷访问、同盘拦截及隔离真实删除操作已验收；随后新增专用 USB 实盘验收。R4 完整搜索已遍历 35,001/35,001 个已发现目录，登记样本内容与原路径均为 10/10。[实际范围与证据](milestones/21-complete-directory-traversal.md)。实际拔盘、故障盘、真实 UAC 取消和跨显示器切换仍为外部验收缺口。

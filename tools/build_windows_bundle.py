@@ -61,15 +61,35 @@ def stage_fat32_helper(cache: Path, output: Path):
         helper = build_output / 'bin/fat32-scan.exe'
         if sha(helper) != evidence['outputs']['bin/fat32-scan.exe']:
             raise ValueError('FAT32 helper build output hash mismatch')
-        for relative in ('tools/native/fat32_scan.cpp', 'tools/build_fat32_helper.py', 'tools/runtime-lock.json'):
+        for relative in ('tools/native/fat32_scan.cpp', 'tools/build_fat32_helper.py', 'tools/runtime-lock.json',
+                         'tools/native/test_fat32_io.cpp', 'tools/native/test_fat32_io.py', 'tests/fat32_fixture.py'):
             if sha(ROOT / relative) != evidence['inputs'][relative]:
                 raise ValueError('FAT32 helper source changed during build')
+        gate = evidence['io_gate']
+        gate_result = build_output / 'io-test-result.json'
+        harness = build_output / 'io-test/test-fat32-io.exe'
+        if (gate.get('passed') is not True or gate.get('cases') != 51
+                or gate.get('result') != gate_result.name
+                or gate.get('harness') != 'io-test/test-fat32-io.exe'
+                or sha(gate_result) != gate.get('result_sha256')
+                or sha(harness) != gate.get('harness_sha256')):
+            raise ValueError('FAT32 I/O fault gate evidence mismatch')
+        gate_report = json.loads(gate_result.read_text(encoding='utf-8'))
+        if (gate_report.get('passed') is not True or len(gate_report.get('cases', [])) != 15
+                or gate_report.get('harness_sha256') != gate['harness_sha256']
+                or gate_report.get('aligned_sticky_selftest', {}).get('returncode') != 0
+                or gate_report.get('aligned_sticky_selftest', {}).get('stdout', '').strip()
+                    != 'aligned_read_and_sticky_failure_cases=36'):
+            raise ValueError('FAT32 I/O fault gate did not pass all cases')
         shutil.copy2(helper, output / 'vendor/tsk/bin/fat32-scan.exe')
         (output / 'native').mkdir()
         shutil.copy2(build_output / 'build-manifest.json', output / 'native/fat32-helper-build.json')
         shutil.copy2(ROOT / 'tools/native/fat32_scan.cpp', output / 'native/fat32_scan.cpp')
         shutil.copy2(ROOT / 'tools/build_fat32_helper.py', output / 'native/build_fat32_helper.py')
         shutil.copy2(ROOT / 'tools/native/README.md', output / 'native/README.md')
+        for name in ('test_fat32_io.cpp', 'test_fat32_io.py'):
+            shutil.copy2(ROOT / 'tools/native' / name, output / 'native' / name)
+        shutil.copy2(gate_result, output / 'native/io-test-result.json')
 
 
 def build(cache: Path, output: Path) -> Path:
@@ -129,8 +149,11 @@ def build(cache: Path, output: Path) -> Path:
     shutil.copy2(ROOT/'tools/run_fat32_acceptance.py',output/'validation/run_fat32_acceptance.py')
     shutil.copy2(ROOT/'tools/run_fat32_desktop_acceptance.py',output/'validation/run_fat32_desktop_acceptance.py')
     shutil.copy2(ROOT/'tools/run_fat32_carving_acceptance.py',output/'validation/run_fat32_carving_acceptance.py')
+    shutil.copy2(ROOT/'tools/run_fat_extensions_acceptance.py',output/'validation/run_fat_extensions_acceptance.py')
+    shutil.copy2(ROOT/'tools/native/test_fat32_features.py',output/'validation/test_fat32_features.py')
     shutil.copy2(ROOT/'tests/fat32_fixture.py',output/'validation/fat32_fixture.py')
     shutil.copy2(ROOT/'tests/fat32_carving_fixture.py',output/'validation/fat32_carving_fixture.py')
+    shutil.copy2(ROOT/'tests/legacy_fat_fixture.py',output/'validation/legacy_fat_fixture.py')
     shutil.copy2(ROOT/'tools/usb_recovery_validation.py',output/'validation/usb_recovery_validation.py')
     (output/'validation/windows-testing.md').write_text(
         '# Windows 验证工具\n\n[完整使用方法、样本范围和验收说明](../docs/windows-testing.md)\n',
@@ -141,7 +164,8 @@ def build(cache: Path, output: Path) -> Path:
     shutil.copy2(ROOT/'tools/windows/check_package.py',output/'check_package.py')
     required=['runtime/pythonw.exe','runtime/python313.dll','runtime/Lib/site-packages/PySide6/QtWidgets.pyd',
               'runtime/Lib/site-packages/PySide6/plugins/platforms/qwindows.dll','vendor/tsk/bin/fls.exe','vendor/tsk/bin/icat.exe',
-              'vendor/tsk/bin/fat32-scan.exe','native/fat32-helper-build.json','native/fat32_scan.cpp']
+              'vendor/tsk/bin/fat32-scan.exe','native/fat32-helper-build.json','native/fat32_scan.cpp',
+              'native/test_fat32_io.cpp','native/test_fat32_io.py','native/io-test-result.json']
     for path in required:
         if not (output/path).is_file():raise ValueError('Missing package component: '+path)
     entries=[{'path':p.relative_to(output).as_posix(),'size':p.stat().st_size,'sha256':sha(p)} for p in sorted(output.rglob('*')) if p.is_file()]

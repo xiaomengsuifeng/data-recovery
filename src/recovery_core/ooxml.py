@@ -15,6 +15,7 @@ import stat
 import struct
 import xml.etree.ElementTree as ET
 import zlib
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from .common import RecoveryError
@@ -29,6 +30,8 @@ MAX_XML_DEPTH = 128
 MAX_EXPANSION_RATIO = 200
 READ_BLOCK = 64 * 1024
 MAX_END_RECORDS = 128
+MAX_FRAMING_CACHE_BYTES = 1024 * 1024
+MAX_FRAMING_CACHE_ENTRIES = 32768
 _TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
 _RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _REL_TYPE = "application/vnd.openxmlformats-package.relationships+xml"
@@ -335,7 +338,104 @@ def _package(data, entries, budget):
     return format_name
 
 
-def inspect_office(stream, start: int, end: int, *, budget: list[int] | None = None) -> dict:
+class EndRecordIndex:
+    """Transient, bounded raw EOCD index; never excludes a local-header start.
+
+    Only newly read source bytes consume the shared budget. Records are kept
+    until the next monotonically advancing query. A backwards query rebuilds
+    the index; resume likewise rebuilds it without changing checkpoint schema.
+    Retained positions are bounded by MAX_END_RECORDS plus one READ_BLOCK of
+    signatures. Exact framing bytes use a separate LRU capped at 1 MiB and
+    32,768 entries; no candidate rejection is cached. Both caches are scoped
+    to one source stream and free run, and are rebuilt after resume.
+    """
+    def __init__(self, stream, end, budget):
+        self.stream, self.end, self.budget = stream, end, budget
+        self.floor = self.cursor = None
+        self.tail = b""
+        self.records = []
+        self.headers = {}
+        self.peak_records = 0
+        self.framing_cache = OrderedDict()
+        self.framing_cache_bytes = 0
+
+    def _read(self, offset, length):
+        checkpoint()
+        _charge(self.budget, length)
+        self.stream.seek(offset)
+        data = self.stream.read(length)
+        if len(data) != length:
+            raise RecoveryError("Source image became unreadable during Office validation.")
+        return data
+
+    def offsets(self, start, end):
+        end = min(end, self.end)
+        if self.floor is None or start < self.floor:
+            self.records, self.headers = [], {}
+            self.cursor, self.tail = start, b""
+        else:
+            self.records = [p for p in self.records if p >= start]
+            self.headers = {p: h for p, h in self.headers.items() if p >= start}
+            if self.cursor < start:
+                self.cursor, self.tail = start, b""
+        self.floor = start
+        consumed = 0
+        while True:
+            checkpoint()
+            while consumed < len(self.records):
+                checkpoint()
+                position = self.records[consumed]
+                consumed += 1
+                if position + 4 > end:
+                    return
+                yield position
+                if consumed > MAX_END_RECORDS:
+                    raise InvalidOffice("Too many possible ZIP end records.")
+            if self.cursor >= end:
+                return
+            block = self._read(self.cursor, min(READ_BLOCK, end - self.cursor))
+            data = self.tail + block
+            base = self.cursor - len(self.tail)
+            search = 0
+            while (found := data.find(b"PK\x05\x06", search)) != -1:
+                checkpoint()
+                search = found + 4
+                if base + found >= start:
+                    self.records.append(base + found)
+            self.cursor += len(block)
+            self.tail = data[-3:]
+            self.peak_records = max(self.peak_records, len(self.records))
+
+    def footer(self, position, end):
+        checkpoint()
+        if position + 22 > min(end, self.end):
+            return None
+        if position not in self.headers:
+            self.headers[position] = self._read(position, 22)
+        return self.headers[position]
+
+    def framing(self, position, length, end):
+        """Reuse exact source bytes, never a conclusion about a candidate."""
+        checkpoint()
+        if position + length > min(end, self.end):
+            return None
+        key = (position, length)
+        cached = self.framing_cache.get(key)
+        if cached is not None:
+            self.framing_cache.move_to_end(key)
+            return cached
+        data = self._read(position, length)
+        if 0 < length <= READ_BLOCK:
+            self.framing_cache[key] = data
+            self.framing_cache_bytes += length
+            while (self.framing_cache_bytes > MAX_FRAMING_CACHE_BYTES
+                   or len(self.framing_cache) > MAX_FRAMING_CACHE_ENTRIES):
+                _, removed = self.framing_cache.popitem(last=False)
+                self.framing_cache_bytes -= len(removed)
+        return data
+
+
+def inspect_office(stream, start: int, end: int, *, budget: list[int] | None = None, end_records=None) -> dict:
     """Return the exact archive range and SHA-256 after ZIP/OPC validation.
 
     ``end`` is the exclusive end of the available contiguous source range.
@@ -357,6 +457,7 @@ def inspect_office(stream, start: int, end: int, *, budget: list[int] | None = N
         while len(data) < length:
             amount = min(READ_BLOCK, length - len(data))
             _charge(budget, amount)
+            stream.seek(start + len(data))
             block = stream.read(amount)
             if len(block) != amount:
                 raise RecoveryError("Source image became unreadable during Office validation.")
@@ -366,6 +467,19 @@ def inspect_office(stream, start: int, end: int, *, budget: list[int] | None = N
     if not extend(min(4, maximum)) or data != b"PK\x03\x04":
         raise InvalidOffice("Missing Office ZIP local header.")
 
+    def framing(position, length):
+        if position + length > maximum:
+            return None
+        if end_records is None:
+            if not extend(position + length):
+                return None
+            return data[position:position + length]
+        if position + length <= len(data):
+            return data[position:position + length]
+        # Known local sizes permit seeking across compressed payload. Keep
+        # framing validation without repeatedly reading every suffix's data.
+        return end_records.framing(start + position, length, start + maximum)
+
     # Ordinary seekable ZIP writers provide local sizes. Walking their records
     # rejects internal ZIP signatures and generic ZIPs without searching the
     # rest of a large free run. Unknown-length descriptors need the bounded
@@ -374,47 +488,55 @@ def inspect_office(stream, start: int, end: int, *, budget: list[int] | None = N
     known_end = None
     while True:
         checkpoint()
-        if not extend(cursor + 4):
+        signature = framing(cursor, 4)
+        if signature is None:
             raise InvalidOffice("Truncated ZIP record.")
-        signature = data[cursor:cursor + 4]
         if signature == b"PK\x03\x04" and not central_count:
             local_count += 1
-            if local_count > MAX_ENTRIES or not extend(cursor + 30):
+            if local_count > MAX_ENTRIES:
+                raise InvalidOffice("Invalid ZIP local record count or size.")
+            header = framing(cursor, 30)
+            if header is None:
                 raise InvalidOffice("Invalid ZIP local record count or size.")
             (_, needed, flags, method, _, _, crc, compressed, expanded, name_len,
-             extra_len) = struct.unpack_from("<4s5H3I2H", data, cursor)
+             extra_len) = struct.unpack("<4s5H3I2H", header)
             if (not 10 <= needed <= 20 or method not in (0, 8) or flags & ~0x080e
                     or (method == 0 and flags & 6) or not name_len
                     or compressed > MAX_OFFICE_BYTES or expanded > MAX_EXPANDED_BYTES):
                 raise InvalidOffice("Unsupported ZIP local header.")
             header_end = cursor + 30 + name_len + extra_len
-            if not extend(header_end):
+            name_extra = framing(cursor + 30, name_len + extra_len)
+            if name_extra is None:
                 raise InvalidOffice("Truncated ZIP local name or extra field.")
             try:
-                name = bytes(data[cursor + 30:cursor + 30 + name_len]).decode("utf-8" if flags & 0x800 else "cp437")
+                name = bytes(name_extra[:name_len]).decode("utf-8" if flags & 0x800 else "cp437")
             except UnicodeError as exc:
                 raise InvalidOffice("Invalid ZIP local name.") from exc
             _part_name(name, directory=True)
-            _extra(data[cursor + 30 + name_len:header_end])
+            _extra(name_extra[name_len:])
             if flags & 8 and (crc, compressed, expanded) == (0, 0, 0):
                 position = header_end
                 break
             cursor = header_end + compressed
             if flags & 8:
-                if not extend(cursor + 12):
+                short_descriptor = framing(cursor, 12)
+                if short_descriptor is None:
                     raise InvalidOffice("Truncated ZIP data descriptor.")
                 descriptor = struct.pack("<III", crc, compressed, expanded)
-                if data[cursor:cursor + 12] == descriptor:
+                if short_descriptor == descriptor:
                     cursor += 12
-                elif extend(cursor + 16) and data[cursor:cursor + 16] == b"PK\x07\x08" + descriptor:
+                elif framing(cursor, 16) == b"PK\x07\x08" + descriptor:
                     cursor += 16
                 else:
                     raise InvalidOffice("Invalid ZIP data descriptor.")
         elif signature == b"PK\x01\x02":
             central_count += 1
-            if central_count > local_count or not extend(cursor + 46):
+            if central_count > local_count:
                 raise InvalidOffice("Invalid ZIP central record count or size.")
-            name_len, extra_len, comment_len = struct.unpack_from("<3H", data, cursor + 28)
+            header = framing(cursor, 46)
+            if header is None:
+                raise InvalidOffice("Invalid ZIP central record count or size.")
+            name_len, extra_len, comment_len = struct.unpack_from("<3H", header, 28)
             cursor += 46 + name_len + extra_len + comment_len
         elif signature == b"PK\x05\x06" and central_count:
             if central_count != local_count:
@@ -425,22 +547,49 @@ def inspect_office(stream, start: int, end: int, *, budget: list[int] | None = N
         else:
             raise InvalidOffice("Missing or unsupported ZIP record framing.")
 
-    while len(data) <= maximum:
-        checkpoint()
-        found = data.find(b"PK\x05\x06", position)
-        if found < 0:
-            if len(data) == maximum:
-                break
-            position = max(0, len(data) - 3)
-            extend(min(maximum, len(data) + READ_BLOCK))
-            continue
-        position = found + 4
+    indexed = known_end is None and end_records is not None
+
+    def possible_ends():
+        if indexed:
+            for absolute in end_records.offsets(start + position, start + maximum):
+                yield absolute - start
+            return
+        if known_end is not None and end_records is not None:
+            yield known_end
+            return
+        search_position = position
+        while len(data) <= maximum:
+            checkpoint()
+            found = data.find(b"PK\x05\x06", search_position)
+            if found < 0:
+                if len(data) == maximum:
+                    return
+                search_position = max(0, len(data) - 3)
+                extend(min(maximum, len(data) + READ_BLOCK))
+                continue
+            search_position = found + 4
+            yield found
+
+    for found in possible_ends():
         attempts += 1
         if attempts > MAX_END_RECORDS:
             raise InvalidOffice("Too many possible ZIP end records.")
-        if not extend(found + 22):
-            break
-        comment = struct.unpack_from("<H", data, found + 20)[0]
+        if end_records is not None:
+            footer = (end_records.footer(start + found, start + maximum) if indexed
+                      else framing(found, 22))
+            if footer is None:
+                break
+            _, disk, cd_disk, disk_count, count, cd_size, cd_start, comment = struct.unpack("<4s4H2IH", footer)
+            # The identical necessary conditions are checked by _entries. A
+            # rejected footer still counts towards MAX_END_RECORDS, but cannot
+            # justify reading a large candidate body merely to reject it again.
+            if (disk or cd_disk or disk_count != count or not 0 < count <= MAX_ENTRIES
+                    or cd_start + cd_size != found or cd_start < 30 or cd_size < count * 46):
+                continue
+        else:
+            if not extend(found + 22):
+                break
+            comment = struct.unpack_from("<H", data, found + 20)[0]
         archive_end = found + 22 + comment
         if not extend(archive_end):
             continue

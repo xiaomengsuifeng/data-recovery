@@ -1,5 +1,6 @@
 """Portable acceptance provenance and validation-material packaging contracts."""
 import base64
+from contextlib import redirect_stdout
 import hashlib
 import io
 import json
@@ -168,6 +169,75 @@ class Fat32EmbeddedQtTests(unittest.TestCase):
 
 
 class Fat32AcceptanceEntryTests(unittest.TestCase):
+    def test_old_or_missing_helper_capability_fails_before_any_acceptance_case(self):
+        for capability in (None, "fat32-recovery-v1", "fat32-recovery-v99"):
+            with self.subTest(capability=capability), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                output = root / "evidence"
+                backend = SimpleNamespace(versions={"fat32-recovery": capability}, executables={})
+                with patch.object(sys, "argv", ["run_fat32_acceptance.py", "--output", str(output),
+                                                 "--tsk-bin", str(root)]), \
+                        patch.object(acceptance, "runtime_evidence", return_value={}), \
+                        patch.object(acceptance, "sources", return_value={}), \
+                        patch.object(acceptance, "Tsk", return_value=backend), \
+                        patch.object(acceptance, "check_case") as check_case, redirect_stdout(io.StringIO()):
+                    self.assertEqual(acceptance.main(), 1)
+                check_case.assert_not_called()
+                evidence = json.loads((output / "acceptance.json").read_text(encoding="utf-8"))
+                self.assertFalse(evidence["passed"])
+                self.assertIn(acceptance.FAT32_CAPABILITY, evidence["error"]["message"])
+                self.assertEqual(evidence["cases"], [])
+
+    def test_enhanced_helper_runs_active_second_as_a_positive_case(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "evidence"
+            backend = SimpleNamespace(versions={"fat32-recovery": acceptance.FAT32_CAPABILITY}, executables={})
+            with patch.object(sys, "argv", ["run_fat32_acceptance.py", "--output", str(output),
+                                             "--tsk-bin", str(root)]), \
+                    patch.object(acceptance, "runtime_evidence", return_value={}), \
+                    patch.object(acceptance, "sources", return_value={}), \
+                    patch.object(acceptance, "Tsk", return_value=backend), \
+                    patch.object(acceptance, "check_case", return_value={"passed": True}) as check_case, \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(acceptance.main(), 0)
+            self.assertEqual([(call.args[0].name, call.kwargs) for call in check_case.call_args_list],
+                             [("mirrored", {"resume": True}), ("mbr-offset", {"offset": 128}),
+                              ("active-first", {"active_fat": 0}), ("active-second", {"active_fat": 1})])
+            evidence = json.loads((output / "acceptance.json").read_text(encoding="utf-8"))
+            self.assertTrue(evidence["passed"])
+            self.assertEqual(len(evidence["cases"]), 4)
+            self.assertNotIn("active_second_rejected", evidence)
+
+    def test_upstream_active_second_failure_is_preserved_only_as_a_diagnostic(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            backend = SimpleNamespace(command=lambda *args: ["fls.exe"], timeout=1)
+            completed = subprocess.CompletedProcess(["fls.exe"], 1, b"partial upstream listing\n", b"old FAT layout\n")
+            with patch.object(acceptance.subprocess, "run", return_value=completed):
+                result = acceptance.native_listing(backend, root / "fixture.img", 0, root, active_fat=1)
+            self.assertEqual(result["returncode"], 1)
+            self.assertEqual(result["role"], "upstream_diagnostic")
+            self.assertFalse(result["validates_enhanced_recovery"])
+            self.assertFalse(result["exit_success_required"])
+            self.assertEqual((root / "native-fls.stdout.bin").read_bytes(), completed.stdout)
+            self.assertEqual((root / "native-fls.stderr.bin").read_bytes(), completed.stderr)
+            self.assertEqual(result["stdout_sha256"], hashlib.sha256(completed.stdout).hexdigest())
+            self.assertEqual(json.loads((root / "native-fls.json").read_text(encoding="utf-8")), result)
+
+    def test_upstream_baseline_rejection_still_fails_with_preserved_diagnostics(self):
+        for active_fat in (None, 0):
+            with self.subTest(active_fat=active_fat), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                backend = SimpleNamespace(command=lambda *args: ["fls.exe"], timeout=1)
+                completed = subprocess.CompletedProcess(["fls.exe"], 1, b"", b"invalid baseline\n")
+                with patch.object(acceptance.subprocess, "run", return_value=completed), \
+                        self.assertRaisesRegex(AssertionError, "Native TSK rejected"):
+                    acceptance.native_listing(backend, root / "fixture.img", 0, root, active_fat=active_fat)
+                evidence = json.loads((root / "native-fls.json").read_text(encoding="utf-8"))
+                self.assertTrue(evidence["exit_success_required"])
+                self.assertFalse(evidence["validates_enhanced_recovery"])
+
     def test_existing_evidence_directory_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary)
@@ -227,6 +297,60 @@ class Fat32AcceptanceEntryTests(unittest.TestCase):
 
 
 class Fat32ValidationMaterialTests(unittest.TestCase):
+    def test_helper_staging_requires_bound_complete_fault_evidence(self):
+        for fault in (None, 'failed', 'cases', 'result_hash', 'harness_hash', 'report_failed',
+                      'missing_cases', 'selftest', 'changed_source'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                output = root / 'package'
+                (output / 'vendor/tsk/bin').mkdir(parents=True)
+                inputs = ('tools/native/fat32_scan.cpp', 'tools/build_fat32_helper.py',
+                          'tools/runtime-lock.json', 'tools/native/test_fat32_io.cpp',
+                          'tools/native/test_fat32_io.py', 'tests/fat32_fixture.py')
+                for relative in (*inputs, 'tools/native/README.md'):
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(relative, encoding='utf-8')
+
+                def build_helper(command, **_kwargs):
+                    build_output = Path(command[command.index('--output') + 1])
+                    helper = build_output / 'bin/fat32-scan.exe'
+                    harness = build_output / 'io-test/test-fat32-io.exe'
+                    for path in (helper, harness):
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(path.name.encode())
+                    report = {'passed': fault != 'report_failed', 'cases': [{}] * (14 if fault == 'missing_cases' else 15),
+                              'harness_sha256': bundle.sha(harness), 'aligned_sticky_selftest': {
+                                  'returncode': 1 if fault == 'selftest' else 0,
+                                  'stdout': 'aligned_read_and_sticky_failure_cases=36\n'}}
+                    result = build_output / 'io-test-result.json'
+                    result.write_text(json.dumps(report), encoding='utf-8')
+                    gate = {'passed': fault != 'failed', 'cases': 50 if fault == 'cases' else 51,
+                            'result': result.name, 'result_sha256': bundle.sha(result),
+                            'harness': 'io-test/test-fat32-io.exe', 'harness_sha256': bundle.sha(harness)}
+                    if fault in ('result_hash', 'harness_hash'):
+                        gate['result_sha256' if fault == 'result_hash' else 'harness_sha256'] = 'bad'
+                    evidence = {'outputs': {'bin/fat32-scan.exe': bundle.sha(helper)},
+                                'inputs': {relative: bundle.sha(root / relative) for relative in inputs},
+                                'io_gate': gate}
+                    (build_output / 'build-manifest.json').write_text(json.dumps(evidence), encoding='utf-8')
+                    if fault == 'changed_source':
+                        (root / 'tools/native/test_fat32_io.cpp').write_bytes(b'changed')
+                    return subprocess.CompletedProcess(command, 0, b'', b'')
+
+                with patch.object(bundle, 'ROOT', root), patch.object(bundle.subprocess, 'run', side_effect=build_helper):
+                    if fault:
+                        with self.assertRaises(ValueError):
+                            bundle.stage_fat32_helper(root / 'cache', output)
+                        self.assertFalse((output / 'vendor/tsk/bin/fat32-scan.exe').exists())
+                    else:
+                        bundle.stage_fat32_helper(root / 'cache', output)
+                        for name in ('test_fat32_io.cpp', 'test_fat32_io.py'):
+                            self.assertEqual((output / 'native' / name).read_bytes(),
+                                             (root / 'tools/native' / name).read_bytes())
+                        self.assertTrue(json.loads((output / 'native/io-test-result.json').read_text())['passed'])
+                        self.assertFalse((output / 'native/test-fat32-io.exe').exists())
+
     def test_builder_includes_fixture_and_tools_in_manifest_and_zip(self):
         # A tiny fake runtime tests packaging mechanics only; no release is built.
         with tempfile.TemporaryDirectory() as temporary:
@@ -241,6 +365,8 @@ class Fat32ValidationMaterialTests(unittest.TestCase):
                 "tools/run_desktop_acceptance.py", "tools/run_extended_acceptance.py", "tools/run_office_acceptance.py",
                 "tools/usb_recovery_validation.py", "tools/run_fat32_acceptance.py",
                 "tools/run_fat32_desktop_acceptance.py", "tools/run_fat32_carving_acceptance.py",
+                "tools/run_fat_extensions_acceptance.py", "tests/legacy_fat_fixture.py",
+                "tools/native/test_fat32_features.py",
                 "tests/fat32_fixture.py", "tests/fat32_carving_fixture.py", "tests/integration/fixture-source.md")
             for relative in source_files:
                 path = source / relative
@@ -259,7 +385,10 @@ class Fat32ValidationMaterialTests(unittest.TestCase):
             def compiled_helper(_cache, destination):
                 for relative, data in (("vendor/tsk/bin/fat32-scan.exe", b"synthetic compiled helper"),
                                        ("native/fat32-helper-build.json", b"{}"),
-                                       ("native/fat32_scan.cpp", b"synthetic native source")):
+                                       ("native/fat32_scan.cpp", b"synthetic native source"),
+                                       ("native/test_fat32_io.cpp", b"synthetic fault harness"),
+                                       ("native/test_fat32_io.py", b"synthetic fault runner"),
+                                       ("native/io-test-result.json", b"{}")):
                     path = destination / relative
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
@@ -269,13 +398,15 @@ class Fat32ValidationMaterialTests(unittest.TestCase):
             manifest = json.loads((output / "package-manifest.json").read_text(encoding="utf-8"))
             entries = {entry["path"]: entry for entry in manifest["files"]}
             with zipfile.ZipFile(zip_path) as archive:
-                for relative in ("vendor/tsk/bin/fat32-scan.exe", "native/fat32-helper-build.json", "native/fat32_scan.cpp"):
+                for relative in ("vendor/tsk/bin/fat32-scan.exe", "native/fat32-helper-build.json", "native/fat32_scan.cpp",
+                                 "native/test_fat32_io.cpp", "native/test_fat32_io.py", "native/io-test-result.json"):
                     expected = (output / relative).read_bytes()
                     self.assertEqual(entries[relative]["sha256"], hashlib.sha256(expected).hexdigest())
                     self.assertEqual(archive.read("output/" + relative), expected)
                 for origin in ("tools/run_fat32_acceptance.py", "tools/run_fat32_desktop_acceptance.py",
                                "tools/run_fat32_carving_acceptance.py", "tests/fat32_fixture.py",
-                               "tests/fat32_carving_fixture.py"):
+                               "tools/run_fat_extensions_acceptance.py", "tests/legacy_fat_fixture.py",
+                               "tests/fat32_carving_fixture.py", "tools/native/test_fat32_features.py"):
                     with self.subTest(origin=origin):
                         destination = "validation/" + Path(origin).name
                         expected = (source / origin).read_bytes()

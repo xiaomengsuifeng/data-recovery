@@ -1,16 +1,22 @@
 # 拾回 · 免费数据恢复
 
-面向 Windows 普通用户的本地 NTFS / exFAT / FAT32 误删文件恢复工具。当前源码基于 **0.3.0rc2 软件候选版**，提供扫描、筛选、预览、导出、只读镜像采集与中断续接；NTFS/exFAT/FAT32 镜像另有 PNG/JPEG 与 DOCX/XLSX 内容扫描、有界 JPEG 碎片重组。开源、无需账号、无恢复容量收费门槛。
+面向 Windows 普通用户的本地 NTFS / exFAT / FAT12 / FAT16 / FAT32 误删文件恢复工具。当前源码基于 **0.3.0rc2 软件候选版**，提供扫描、筛选、预览、导出、只读镜像采集与中断续接；镜像另有 PNG/JPEG 与 DOCX/XLSX 内容扫描、有界 PNG/JPEG 碎片重组。开源、无需账号、无恢复容量收费门槛。
 
 主要解决直接删除、误删文件夹，以及清空回收站后仍留有可读取记录的文件恢复。文件是否能恢复取决于残留数据；不把候选数量或预览成功当作恢复成功率。
 
 ## Windows 使用
 
+2026-10-28 软件收尾补齐扫描前的名称/原路径和文件类型输入。条件只筛选本次查找结果，底层仍扫描完整范围，完成后可清除或更改。当前产品范围、严格测试和新包验收入口见 [软件收尾记录](docs/milestones/28-software-closure.md)。
+
+2026-10-28 补充 FAT12/16 元数据及镜像内容恢复、FAT32 主引导损坏时的只读备份解释、PNG 两片段有界重组。新能力的范围与独立验收见 [FAT 扩展说明](docs/milestones/27-fat-extensions.md)。
+
+2026-10-27 增强版补齐 FAT32 残留碎片簇链提取、非首张活动 FAT 和最大 512 KiB 簇读取。簇链损坏、冲突或循环会拒绝；完整导出仍需核对内容。[实现、验收与交付说明](docs/milestones/26-fat32-enhanced-recovery.md)
+
 2026-10-27 新增 FAT32 镜像内容深扫，可在目录记录丢失后查找连续 PNG/JPEG/DOCX/XLSX，并沿用有界 JPEG 重组；候选原名和目录未知，结果需核对。只扫描未分配数据簇，实时卷需先采集镜像。[支持范围与源码验收](docs/milestones/24-fat32-image-content-recovery.md) · [新包范围与验收入口](docs/milestones/25-fat32-content-portable-package.md)。
 
 2026-10-26 新增 FAT32 元数据恢复，覆盖删除文件、删除目录、中文长文件名、预览导出和镜像续扫。专用 FAT32 USB 完整搜索后，12 个独立删除样本内容均匹配原件，11 个长名原路径匹配，1 个短名首字符保持未知。该日期的包不含 FAT32 内容深扫。实现与合成负例见 [FAT32 元数据源码验收](docs/milestones/22-fat32-recovery.md)，实盘及包证据见 [此前交付记录](docs/milestones/23-fat32-usb-portable-package.md)。
 
-本次便携包为 `ShiHui-0.3.0rc2-fat32-content-20261027-windows-x64.zip`，纳入 FAT32 元数据恢复与镜像内容深扫、分区边界保护、完整卷等待时限及 Windows 名称解码修复，也包含此前的 Office 恢复与完整目录遍历功能。完整解压后双击 `Start-ShiHui.cmd`，包内自带 Python、Qt 和 TSK。直接读取设备需要管理员权限，软件、工作目录和输出需位于另一块物理磁盘。软件版本仍为 `0.3.0rc2`，旧包保持不变。该包的实际验收状态与摘要保存在 ZIP 旁的 `.validation.json` 和 `.sha256` 文件中。[本次包说明](docs/milestones/25-fat32-content-portable-package.md) · [此前 FAT32 实盘验收](docs/milestones/23-fat32-usb-portable-package.md)
+本次便携包为 `ShiHui-0.3.0rc2-software-closure-20261028-windows-x64.zip`。完整解压后双击 `Start-ShiHui.cmd`，包内自带 Python、Qt 和 TSK。直接读取设备需要管理员权限，软件、工作目录和输出需位于另一块物理磁盘。软件版本仍为 `0.3.0rc2`，旧包保持不变。实际验收状态与摘要保存在 ZIP 旁的 `.validation.json` 和 `.sha256` 文件中。[本次包说明](docs/milestones/28-software-closure.md) · [此前 FAT32 实盘验收](docs/milestones/23-fat32-usb-portable-package.md)
 
 此前 rc2 扩展自动测试，修复坏区零填充短写和损坏扫描断点的错误处理。当前新增经所有者明确允许清空的专用 USB 实盘验收入口，设备身份、独立原件与结果分别留证。0.3.0rc2 为本地交付，尚未上传 GitHub Release；历史 0.2.0 包不含这些更新。GitHub 自动生成的 “Source code” 压缩包仅包含项目源码。
 
@@ -33,7 +39,7 @@ Windows 卷枚举、只读访问、同物理盘拦截和管理员重启已实现
 
 ## 开发与验证
 
-桌面采用 PySide6 / Qt Widgets，核心采用 Python 标准库与独立运行的 The Sleuth Kit `fls` / `icat`。镜像模式自动识别 raw、MBR/GPT 和扩展分区中的 NTFS / 标准单 FAT exFAT / FAT32；直接扫描入口支持 Windows 上有盘符的这三类卷。FAT32 已分别完成独立合成镜像与专用 USB 真实删除实验，证据范围单独记录。整盘可只读采集为 raw 镜像。
+桌面采用 PySide6 / Qt Widgets，核心采用 Python 标准库与独立运行的 The Sleuth Kit `fls` / `icat`。镜像模式自动识别 raw、MBR/GPT 和扩展分区中的 NTFS / 标准单 FAT exFAT / FAT12 / FAT16 / FAT32；直接扫描入口支持 Windows 上有盘符的这些卷。FAT12/16 本轮证据为独立合成镜像，FAT32 历史专用 USB 真实删除实验另行记录。整盘可只读采集为 raw 镜像。
 
 ```sh
 python3 -m venv .venv
@@ -56,14 +62,15 @@ PYTHONPATH=src .venv/bin/python -B -m recovery_desktop --tsk-bin /path/to/tsk/bi
 
 ## 当前边界
 
-- 支持 NTFS 未命名数据流、标准 exFAT 和 FAT32 的删除记录恢复；删除目录额外遍历、回收站 `$I/$R` 关联、中文名称与目录导出已实现。
-- FAT32 支持元数据恢复及镜像内容深扫；删除可能丢失短文件名首字符和簇链。名称与内容标为待核对，缺失首字符不猜原名；不支持非首张活动 FAT 和大于 32 KiB 的簇。完整长度导出也可能不是原内容。
-- NTFS/exFAT/FAT32 镜像可选 PNG 深度扫描，仅支持未分配空间中的连续静态 PNG，最大 256 MiB；校验块结构与 CRC，不恢复原名与路径，可能产生重复或内嵌图片候选。
+- 支持 NTFS 未命名数据流、标准 exFAT 和 FAT12/16/32 的删除记录恢复；删除目录额外遍历、回收站 `$I/$R` 关联、中文名称与目录导出已实现。
+- FAT32 支持元数据恢复、残留簇链提取及镜像内容深扫；增强包支持 BPB 指定的活动 FAT0/FAT1 和最大 512 KiB 簇。删除可能丢失短文件名首字符和簇链。名称与内容标为待核对，缺失首字符不猜原名；完整长度导出也可能不是原内容。
+- 镜像可选 PNG 深度扫描，连续静态 PNG 最大 256 MiB；额外的两片段重组默认关闭，最大 8 MiB，仅搜索前 8 个簇边界和附近 128 个空闲尾簇。校验块结构与 CRC，不恢复原名与路径，可能产生重复或内嵌图片候选。
 - 镜像可选旧 NTFS 日志恢复，支持部分日志格式中的非驻留数据及复用记录；片段单独标记、保存和统计，历史名称与内容仍需核对。
 - JPEG 内容扫描最多 64 MiB / 4000 万像素；基线 JPEG 碎片重组最多 8 MiB，可尝试顺序空闲段或邻近两段拼接。歧义结果跳过，重组结果明确标为待核对，不推断原名与路径。
 - 镜像可选 DOCX/XLSX 内容扫描，支持未分配空间中的连续、未加密普通文档，最大 64 MiB；核对 ZIP 记录、解压长度、CRC、OPC 主文档关系和 XML，不恢复原名与目录，也不证明正文与删除前一致。详细限制见 [Office 验收说明](docs/milestones/18-office-content-recovery.md)。
 - 只读采集支持文件、Windows 卷和整盘，先读取正常区域，再缩小失败区域并有限重试；记录坏区、取消和续采进度。镜像扫描保存元数据目录队列及 PNG/JPEG/Office 块进度，可继续中断任务。
-- 暂不支持 FAT12/16、TexFAT、APFS、任意格式的碎片重组、BitLocker/EFS 解密、硬件维修和 TRIM 逆转。
+- FAT32 主引导无效时，可使用唯一有效的备用引导只读扫描，选择结果写入报告；不向源盘修复或写回。
+- 暂不支持 TexFAT、APFS、任意格式的碎片重组、BitLocker/EFS 解密、硬件维修和 TRIM 逆转。
 - 镜像模式在关键操作前后比较完整 SHA-256；真实卷只能核对设备身份，Windows 可能继续改变卷内容。
 - 清空回收站、追加写入和只读虚拟卷的直接访问已完成隔离 VHD 实测；专用 USB 的直接删除实验单独记录于 [实盘验收](docs/milestones/20-physical-usb-validation.md)。物理拔盘、真实 UAC 取消及跨显示器 DPI 切换仍待外部环境验收。
 
@@ -76,7 +83,7 @@ PYTHONPATH=src .venv/bin/python -B -m recovery_desktop --tsk-bin /path/to/tsk/bi
 - [公平对照测试方案](docs/research/benchmark-plan.md)
 - [历史 0.1 原型验收](docs/milestones/01-ntfs-prototype.md)
 
-研究核查日期为 2026-09-12，当前源码说明更新于 2026-10-27。尚未完成竞品实测，不宣称恢复率领先。当前价值是免费导出、清楚的本地流程、可审计的结果与开源实现；算法优势要通过独立样本验证。
+研究核查日期为 2026-09-12，当前源码说明更新于 2026-10-28。尚未完成竞品实测，不宣称恢复率领先。当前价值是免费导出、清楚的本地流程、可审计的结果与开源实现；算法优势要通过独立样本验证。
 
 ## 开源许可与参与
 

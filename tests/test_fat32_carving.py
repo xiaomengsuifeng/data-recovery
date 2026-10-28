@@ -93,6 +93,20 @@ class Fat32CarvingTests(unittest.TestCase):
                 result = self.start(f"single-{index}", **options)
                 self.assertEqual(result["candidate_count"], 2 if option == "deep_office" else 1)
 
+    def test_content_uses_selected_active_table_despite_inactive_conflicts(self):
+        from fat32_carving_fixture import create_fixture
+        for active in (0, 1):
+            with self.subTest(active=active):
+                fixture = self.root / f"active-{active}"
+                manifest = create_fixture(fixture, active_fat=active)
+                report = scan(fixture / manifest['image'], self.root / f"scan-{active}",
+                              backend=self.backend, deep_png=True, deep_jpeg=True, deep_office=True)
+                actual = {(item['carving']['format'], item['carving']['sha256'], item['size'])
+                          for item in report['candidates']}
+                expected = {(item['format'], item['sha256'], item['size']) for item in manifest['files']}
+                self.assertEqual(len(report['candidates']), 4)
+                self.assertEqual(actual, expected)
+
     def test_existing_bounded_jpeg_reassembly_uses_fat32_cluster_boundaries(self):
         original = minimal_jpeg()
         prefix = original[:-3]

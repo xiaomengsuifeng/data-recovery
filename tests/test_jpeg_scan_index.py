@@ -53,7 +53,7 @@ class JpegScanIndexTests(unittest.TestCase):
         self.image = make_image(self.image, [(512, malformed), (1022, malformed), (1536, self.payload)])
         checkpoints = []
         with patch.object(jpeg, "BLOCK", 512), \
-                patch.object(jpeg, "save_partial", side_effect=lambda value: checkpoints.append(copy.deepcopy(value))):
+                patch.object(jpeg, "save_partial", side_effect=lambda value, **kwargs: checkpoints.append(copy.deepcopy(value))):
             rows, summary = self.scan(max_candidates=1)
         self.assertEqual(len(rows), 1)
         self.assertEqual(summary["signature_checks"], 3)

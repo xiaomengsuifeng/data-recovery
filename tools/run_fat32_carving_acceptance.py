@@ -97,6 +97,8 @@ def main():
     parser.add_argument('--tsk-bin', type=Path, required=True, help='Real TSK binary directory')
     parser.add_argument('--offset', type=int, default=0, help='0 for raw; nonzero for synthetic MBR (0..2048)')
     parser.add_argument('--sector-size', type=int, choices=(512, 4096), default=512)
+    parser.add_argument('--active-fat', type=int, choices=(0, 1), default=None,
+                        help='Use a selected active FAT with a deliberately conflicting inactive copy')
     parser.add_argument('--no-desktop', action='store_true', help='Core-only evidence; does not claim native UI validation')
     parser.add_argument('--installed-runtime', action='store_true',
                         help='Require Python, Qt, application, fixtures and TSK from this portable package')
@@ -136,7 +138,9 @@ def main():
     originals = {}
     try:
         fixture_dir = output / 'fixture'
-        manifest = create_fixture(fixture_dir, offset=args.offset, sector_size=args.sector_size)
+        manifest = create_fixture(fixture_dir, offset=args.offset, sector_size=args.sector_size,
+                                  active_fat=args.active_fat)
+        record['active_fat'] = args.active_fat
         image = fixture_dir / manifest['image']
         before = digest(image)
         originals = {item['relative_path']: digest(fixture_dir / 'originals' / item['relative_path'])

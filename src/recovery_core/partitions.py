@@ -1,4 +1,4 @@
-"""Bounded read-only discovery of NTFS/exFAT/FAT32 volumes in raw images."""
+"""Bounded read-only discovery of NTFS/exFAT/FAT volumes in raw images."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,7 +6,8 @@ import struct
 import zlib
 
 from .common import RecoveryError, regular_file
-from .filesystems import boot_format, exfat_geometry, fat32_geometry
+from .filesystems import boot_format, exfat_geometry, fat32_geometry, read_boot_sector
+from .legacy_fat import legacy_fat_geometry
 
 
 def validate_partition_bounds(path: Path, offset: int, sector_size: int) -> None:
@@ -48,9 +49,26 @@ def inspect_image(path: Path) -> list[dict]:
             try:
                 filesystem, bps = boot_format(boot)
             except RecoveryError:
-                return
-            field = {"ntfs": (40, 48), "exfat": (72, 80), "fat32": (32, 36)}[filesystem]
-            sectors = int.from_bytes(boot[field[0]:field[1]], "little")
+                backups = []
+                for candidate_sector in (512, 1024, 2048, 4096):
+                    if key % candidate_sector:
+                        continue
+                    try:
+                        recovered, selected = read_boot_sector(path, key // candidate_sector, candidate_sector,
+                                                              length=length)
+                        if selected:
+                            backups.append((recovered, candidate_sector))
+                    except RecoveryError:
+                        continue
+                if len(backups) != 1:
+                    return
+                boot, bps = backups[0]
+                filesystem = "fat32"
+            if filesystem in ("fat12", "fat16"):
+                sectors = int.from_bytes(boot[19:21], "little") or int.from_bytes(boot[32:36], "little")
+            else:
+                field = {"ntfs": (40, 48), "exfat": (72, 80), "fat32": (32, 36)}[filesystem]
+                sectors = int.from_bytes(boot[field[0]:field[1]], "little")
             if bps not in (512, 1024, 2048, 4096) or key % bps or not sectors:
                 return
             size = sectors * bps
@@ -61,6 +79,8 @@ def inspect_image(path: Path) -> list[dict]:
                     exfat_geometry(path, key // bps, bps)
                 elif filesystem == "fat32":
                     fat32_geometry(path, key // bps, bps)
+                elif filesystem in ("fat12", "fat16"):
+                    legacy_fat_geometry(path, key // bps, bps)
                 seen.add(key)
                 found.append(dict(label=label + " · " + filesystem.upper(), offset=key // bps,
                                   sector_size=bps, size=size, filesystem=filesystem))
@@ -70,8 +90,8 @@ def inspect_image(path: Path) -> list[dict]:
             return found
         mbr = read(0, 512)
         if len(mbr) != 512 or mbr[510:512] != b"\x55\xaa":
-            raise RecoveryError("未识别到 NTFS / exFAT / FAT32 分区或有效分区表。请选择 raw 镜像。")
-        for sector in (512, 4096):
+            raise RecoveryError("未识别到 NTFS / exFAT / FAT12 / FAT16 / FAT32 分区或有效分区表。请选择 raw 镜像。")
+        for sector in (512, 1024, 2048, 4096):
             header = read(sector, sector)
             if header[:8] == b"EFI PART":
                 header_size = int.from_bytes(header[12:16], "little")
@@ -120,5 +140,5 @@ def inspect_image(path: Path) -> list[dict]:
                 elif kind != 238:
                     probe(first, sector, f"MBR 分区 {index + 1}", size)
     if not found:
-        raise RecoveryError("此镜像中未找到受支持的 NTFS / exFAT / FAT32 分区。")
+        raise RecoveryError("此镜像中未找到受支持的 NTFS / exFAT / FAT12 / FAT16 / FAT32 分区。")
     return sorted(found, key=lambda item: item["offset"] * item["sector_size"])

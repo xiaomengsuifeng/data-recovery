@@ -76,7 +76,7 @@ def preview(session: Path, candidate_id: str, backend) -> dict:
         raise RecoveryError("恢复引擎版本已变化，请重新扫描。")
     check_identity(report["source"])
     ensure_safe_locations(report["source"], session)
-    if (item.get("recovery_method") == "fat32_metadata"
+    if (item.get("recovery_method") in ("fat12_metadata", "fat16_metadata", "fat32_metadata")
             and report["source"].get("kind") != "windows_volume"):
         validate_geometry(Path(report["source"]["path"]), report["offset"], report["sector_size"])
     with io.BytesIO() as output:
@@ -90,15 +90,17 @@ def preview(session: Path, candidate_id: str, backend) -> dict:
         if item.get("recovery_method") == "office_carving":
             result["note"] = "ZIP 结构与 CRC 通过不代表文档正文与删除前一致。 " + result["note"]
         if item.get("carving", {}).get("reconstructed"):
-            result["note"] = "JPEG 碎片推测重组，可能存在错误拼接，请核对图片内容。 " + result["note"]
+            format_name = item['carving']['format'].upper()
+            result["note"] = format_name + " 碎片推测重组，可能存在错误拼接，请核对图片内容。 " + result["note"]
     if item.get("recovery_method") == "ntfs_log":
         result["note"] = "旧日志关联的历史文件，内容仍需核对。 " + result["note"]
         if item["content_status"] == "fragment":
             info = item["ntfs_log"]
             result["note"] = (f"不完整片段：原文件 {info['original_size']} 字节，从字节 {info['file_offset']} 开始，"
                               f"本片段 {item['size']} 字节。 " + result["note"])
-    if item.get("recovery_method") == "fat32_metadata":
-        result["note"] = "FAT32 删除记录提取，簇链和名称可能不完整；可预览不代表与原件一致。 " + result["note"]
+    if item.get("recovery_method") in ("fat12_metadata", "fat16_metadata", "fat32_metadata"):
+        filesystem = item['recovery_method'].removesuffix('_metadata').upper()
+        result["note"] = filesystem + " 删除记录提取，簇链和名称可能不完整；可预览不代表与原件一致。 " + result["note"]
     result.update(candidate_id=candidate_id, size=len(data), expected_size=item["size"])
     if len(data) != item["size"]:
         result["note"] = "读取长度与记录不同，内容可能不完整。 " + result["note"]

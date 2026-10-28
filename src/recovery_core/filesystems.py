@@ -11,6 +11,7 @@ import struct
 
 from .common import RecoveryError
 from .control import checkpoint
+from .legacy_fat import legacy_fat_boot
 
 MAX_FAT32_BITMAP_BYTES = 64 * 1024 * 1024
 MAX_FAT32_READ_BYTES = MAX_FAT32_BITMAP_BYTES * 8 * 4 * 2
@@ -19,7 +20,7 @@ FAT32_READ_BLOCK = 64 * 1024
 
 def boot_format(boot: bytes) -> tuple[str, int]:
     if len(boot) < 512 or boot[510:512] != b"\x55\xaa":
-        raise RecoveryError("无效的 NTFS / exFAT / FAT32 文件系统引导扇区。")
+        raise RecoveryError("无效的 NTFS / exFAT / FAT12 / FAT16 / FAT32 文件系统引导扇区。")
     if boot[3:11] == b"NTFS    ":
         kind, sector = "ntfs", int.from_bytes(boot[11:13], "little")
     elif boot[3:11] == b"EXFAT   " and 9 <= boot[108] <= 12:
@@ -27,8 +28,12 @@ def boot_format(boot: bytes) -> tuple[str, int]:
     else:
         # The FAT type is determined from the BPB and data-cluster count,
         # never from the optional 'FAT32   ' display label or OEM name.
-        volume = _fat32_boot(boot)
-        kind, sector = "fat32", volume.sector_size
+        if int.from_bytes(boot[17:19], "little") and int.from_bytes(boot[22:24], "little"):
+            volume = legacy_fat_boot(boot)
+            kind, sector = volume.filesystem, volume.sector_size
+        else:
+            volume = _fat32_boot(boot)
+            kind, sector = "fat32", volume.sector_size
     if sector not in (512, 1024, 2048, 4096):
         raise RecoveryError("不支持此文件系统的扇区尺寸。")
     return kind, sector
@@ -37,9 +42,7 @@ def boot_format(boot: bytes) -> tuple[str, int]:
 def identify(image: Path, offset: int, sector_size: int) -> str:
     if type(offset) is not int or offset < 0 or type(sector_size) is not int or sector_size not in (512, 1024, 2048, 4096):
         raise RecoveryError("Invalid filesystem geometry.")
-    with image.open("rb", buffering=0) as stream:
-        stream.seek(offset * sector_size)
-        kind, actual_sector = boot_format(stream.read(sector_size))
+    kind, actual_sector = read_boot_format(image, offset, sector_size)
     if actual_sector != sector_size:
         raise RecoveryError("Filesystem sector size differs from --sector-size.")
     return kind
@@ -58,6 +61,8 @@ class Fat32:
     cluster_count: int
     root: int
     mirrored: bool = True
+    active_fat: int = 0
+    boot_sector: int = 0
 
     @property
     def start(self):
@@ -68,17 +73,17 @@ def _fat32_boot(boot: bytes, origin: int = 0) -> Fat32:
     """Check the FAT32 BPB before allowing the engine to interpret records."""
     if (len(boot) < 512 or boot[510:512] != b"\x55\xaa"
             or not (boot[0] == 0xe9 or (boot[0] == 0xeb and boot[2] == 0x90))):
-        raise RecoveryError("未识别到 NTFS / exFAT / FAT32 引导信息；其他文件系统或损坏引导不受支持。")
+        raise RecoveryError("未识别到有效的 FAT32 引导信息。")
     u16 = lambda at: int.from_bytes(boot[at:at + 2], "little")
     u32 = lambda at: int.from_bytes(boot[at:at + 4], "little")
     sector, per_cluster = u16(11), boot[13]
     fat, fat_count, fat_sectors, sectors = u16(14), boot[16], u32(36), u32(32)
     if (sector not in (512, 1024, 2048, 4096)
             or per_cluster not in (1, 2, 4, 8, 16, 32, 64, 128)
-            or sector * per_cluster > 32768 or not fat or fat_count not in (1, 2)
+            or not fat or fat_count not in (1, 2)
             or u16(17) or u16(19) or u16(22) or not fat_sectors or u16(42)
             or boot[21] not in (0xf0, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff)):
-        raise RecoveryError("Invalid or unsupported FAT32 BPB; FAT12/FAT16 are not supported.")
+        raise RecoveryError("Invalid or unsupported FAT32 BPB.")
     heap = fat + fat_count * fat_sectors
     count = (sectors - heap) // per_cluster
     root, flags = u32(44), u16(40)
@@ -87,24 +92,93 @@ def _fat32_boot(boot: bytes, origin: int = 0) -> Fat32:
             or flags & ~0x008f
             or any(value not in (0, 0xffff) and value >= fat for value in (u16(48), u16(50)))):
         raise RecoveryError("Invalid or unsupported FAT32 layout or data-cluster count.")
-    # TSK 4.15 reads firstfatsect, without applying BPB_ExtFlags' active index.
-    # Never silently recover through an inactive copy of the allocation table.
-    if flags & 0x80 and flags & 0x0f:
-        raise RecoveryError("FAT32 使用非首张活动 FAT；当前恢复引擎不支持此布局。")
+    mirrored = not bool(flags & 0x80)
+    # The low index bits have no meaning while FAT mirroring is enabled.
+    active_fat = 0 if mirrored else flags & 0x0f
+    if active_fat >= fat_count:
+        raise RecoveryError("FAT32 活动 FAT 索引超出分配表数量。")
     return Fat32(origin, sector, sectors, fat, fat_sectors, fat_count, heap,
-                 sector * per_cluster, count, root, not bool(flags & 0x80))
+                 sector * per_cluster, count, root, mirrored, active_fat)
 
 
-def fat32_geometry(image: Path, offset: int, sector_size: int, *, length: int | None = None) -> Fat32:
-    if identify(image, offset, sector_size) != "fat32":
+def fat32_boot_geometry(image: Path, offset: int, sector_size: int) -> Fat32:
+    """Read FAT32 geometry without querying a file/device's total length."""
+    if type(offset) is not int or offset < 0 or type(sector_size) is not int or sector_size not in (512, 1024, 2048, 4096):
+        raise RecoveryError("Invalid filesystem geometry.")
+    origin = offset * sector_size
+    boot, selected = read_boot_sector(image, offset, sector_size)
+    kind, actual_sector = boot_format(boot)
+    if actual_sector != sector_size:
+        raise RecoveryError("Filesystem sector size differs from --sector-size.")
+    if kind != "fat32":
         raise RecoveryError("A FAT32 volume is required.")
+    from dataclasses import replace
+    return replace(_fat32_boot(boot, origin), boot_sector=selected)
+
+
+def read_boot_sector(image: Path, offset: int, sector_size: int, *, length=None) -> tuple[bytes, int]:
+    """Select a primary BPB or one unambiguous FAT32 backup, without writes.
+
+    No whole-disk search or sector-size guessing is performed here. A readable
+    invalid FAT32 primary may use sector 6 or its bounded backup pointer. An
+    I/O error is never converted into a successful backup read.
+    """
+    if (type(offset) is not int or offset < 0 or type(sector_size) is not int
+            or sector_size not in (512, 1024, 2048, 4096)):
+        raise RecoveryError("Invalid filesystem geometry.")
     origin = offset * sector_size
     with image.open("rb", buffering=0) as stream:
         stream.seek(origin)
-        volume = _fat32_boot(stream.read(sector_size), origin)
+        boot = stream.read(sector_size)
+        if len(boot) != sector_size:
+            raise RecoveryError("Truncated filesystem boot sector.")
+        try:
+            boot_format(boot)
+            return boot, 0
+        except RecoveryError as original:
+            if (boot[3:11] in (b"NTFS    ", b"EXFAT   ")
+                    or (int.from_bytes(boot[17:19], "little") and int.from_bytes(boot[22:24], "little"))):
+                raise
+            candidates = {6}
+            reserved = int.from_bytes(boot[14:16], "little")
+            pointer = int.from_bytes(boot[50:52], "little")
+            if 0 < pointer < reserved and pointer != 0xffff:
+                candidates.add(pointer)
+            selected = []
+            for position in sorted(candidates):
+                checkpoint()
+                if length is not None and origin + (position + 1) * sector_size > length:
+                    continue
+                stream.seek(origin + position * sector_size)
+                data = stream.read(sector_size)
+                if len(data) != sector_size:
+                    raise RecoveryError("Truncated FAT32 backup boot sector; automatic selection refused.")
+                try:
+                    value = _fat32_boot(data, origin)
+                except RecoveryError:
+                    continue
+                if (value.sector_size != sector_size or position >= value.fat
+                        or int.from_bytes(data[50:52], "little") != position
+                        or (length is not None and origin + value.sectors * sector_size > length)):
+                    continue
+                selected.append((data, position))
+            if len(selected) > 1:
+                raise RecoveryError("FAT32 backup boot sectors are ambiguous; automatic selection refused.")
+            if not selected:
+                raise original
+            return selected[0]
+
+
+def read_boot_format(image: Path, offset: int, sector_size: int, *, length=None) -> tuple[str, int]:
+    boot, _ = read_boot_sector(image, offset, sector_size, length=length)
+    return boot_format(boot)
+
+
+def fat32_geometry(image: Path, offset: int, sector_size: int, *, length: int | None = None) -> Fat32:
+    volume = fat32_boot_geometry(image, offset, sector_size)
     if length is None:
         length = image.stat().st_size
-    if type(length) is not int or length <= 0 or origin + volume.sectors * sector_size > length:
+    if type(length) is not int or length <= 0 or volume.origin + volume.sectors * sector_size > length:
         raise RecoveryError("FAT32 volume extends outside the source.")
     return volume
 
@@ -114,20 +188,20 @@ def fat32_bitmap(image: Path, volume: Fat32) -> bytes:
 
     Any nonzero low 28 bits reserve the cluster, including bad/reserved/invalid
     chain values. Mirrored tables are unioned conservatively for recovery; this
-    is our safety policy, not a requirement of the FAT specification. The only
-    supported non-mirrored layout uses FAT0, as checked by fat32_geometry.
+    is our safety policy, not a requirement of the FAT specification. Without
+    mirroring, only the BPB-selected active table describes allocation.
     """
     checkpoint()
     required = (volume.cluster_count + 7) // 8
-    copies = volume.fat_count if volume.mirrored else 1
+    tables = range(volume.fat_count) if volume.mirrored else (volume.active_fat,)
     if required > MAX_FAT32_BITMAP_BYTES:
         raise RecoveryError("FAT32 allocation bitmap exceeds the 64 MiB scanning limit.")
-    remaining = volume.cluster_count * 4 * copies
+    remaining = volume.cluster_count * 4 * len(tables)
     if remaining > MAX_FAT32_READ_BYTES:
         raise RecoveryError("FAT32 allocation metadata exceeds the read budget; scan incomplete.")
     result = bytearray(required)
     with image.open("rb", buffering=0) as stream:
-        for table in range(copies):
+        for table in tables:
             # Reserved FAT entries 0 and 1 do not describe data clusters.
             stream.seek(volume.origin + (volume.fat + table * volume.fat_sectors) * volume.sector_size + 8)
             for first in range(0, volume.cluster_count, FAT32_READ_BLOCK // 4):

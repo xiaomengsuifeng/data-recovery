@@ -80,11 +80,13 @@ def office_bytes(kind):
     return output.getvalue()
 
 
-def create_fixture(directory, *, offset=0, sector_size=512):
+def create_fixture(directory, *, offset=0, sector_size=512, active_fat=None):
     if type(offset) is not int or not 0 <= offset <= 2048:
         raise ValueError('Invalid synthetic partition offset')
     if type(sector_size) is not int or sector_size not in (512, 4096):
         raise ValueError('Expected 512 or 4096 bytes per sector')
+    if active_fat is not None and (type(active_fat) is not int or active_fat not in (0, 1)):
+        raise ValueError('Expected mirrored FAT or active index 0 or 1')
     directory = Path(directory)
     if not directory.is_absolute():
         directory = directory.absolute()
@@ -101,7 +103,7 @@ def create_fixture(directory, *, offset=0, sector_size=512):
     boot[:11] = b'\xeb\x58\x90MSWIN4.1'
     struct.pack_into('<HBHBHHBHHHII', boot, 11, sector_size, 1, RESERVED_SECTORS, 2,
                      0, 0, 0xf8, 0, 63, 255, offset, total_sectors)
-    struct.pack_into('<IHHIHH', boot, 36, fat_sectors, 0, 0, 2, 1, 6)
+    struct.pack_into('<IHHIHH', boot, 36, fat_sectors, 0 if active_fat is None else 0x80 | active_fat, 0, 2, 1, 6)
     boot[64], boot[66] = 0x80, 0x29
     struct.pack_into('<I', boot, 67, 0xFACE2026)
     boot[71:90] = b'CONTENTONLYFAT32   '
@@ -166,12 +168,21 @@ def create_fixture(directory, *, offset=0, sector_size=512):
             stream.write(data)
         for table in range(2):
             stream.seek((offset + RESERVED_SECTORS + table * fat_sectors) * sector_size)
-            stream.write(fat)
+            copy = bytearray(fat)
+            if active_fat is not None and table != active_fat:
+                # Deliberately contradict the active copy: selecting/unioning the
+                # wrong FAT loses positives and admits allocated negative copies.
+                for placement in placements:
+                    if placement['expected'] in ('match', 'allocated_excluded'):
+                        value = 0x0fffffff if placement['expected'] == 'match' else 0
+                        for cluster in placement['clusters']:
+                            struct.pack_into('<I', copy, cluster * 4, value)
+            stream.write(copy)
         for position, data in writes:
             stream.seek(position)
             stream.write(data)
     manifest = dict(schema_version=1, kind='synthetic_fat32_content_only', image=image.name,
-                    originals='originals', offset=offset, sector_size=sector_size,
+                    originals='originals', offset=offset, sector_size=sector_size, active_fat=active_fat,
                     data_start=data_start, fat_sectors=fat_sectors, cluster_count=CLUSTER_COUNT,
                     total_sectors=total_sectors, directory_records=0, files=files, placements=placements,
                     limitations=['Synthetic bytes, not a real deletion experiment',

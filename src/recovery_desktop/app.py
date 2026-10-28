@@ -28,6 +28,9 @@ from .model import CandidateModel, CandidateFilter, filename, format_size
 from .worker import Worker
 
 
+FILE_KINDS = ("全部类型", "文档", "图片", "影音", "其他")
+
+
 STYLE = """
 QWidget { font-family: 'Microsoft YaHei UI', 'PingFang SC', sans-serif; font-size: 13px; color: #22323b; }
 QMainWindow, QWidget#canvas { background: #f4f6f8; }
@@ -189,7 +192,7 @@ class RecoveryWindow(QMainWindow):
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(18)
-        v.addWidget(label("FILE RECOVERY  /  NTFS · exFAT · FAT32", "eyebrow"))
+        v.addWidget(label("FILE RECOVERY  /  NTFS · exFAT · FAT12/16/32", "eyebrow"))
         v.addWidget(label("找回误删的重要文件", "hero"))
         v.addWidget(label("清空回收站、直接删除或误删文件夹，从文件原来的位置开始查找。", "muted", True))
         v.addSpacing(6)
@@ -209,7 +212,7 @@ class RecoveryWindow(QMainWindow):
         row.addWidget(self.source_button)
         c.addLayout(row)
         self.partition = QComboBox()
-        self.partition.addItem("选择来源后，自动识别 NTFS / exFAT / FAT32 分区", None)
+        self.partition.addItem("选择来源后，自动识别 NTFS / exFAT / FAT12 / FAT16 / FAT32 分区", None)
         c.addWidget(self.partition)
         self.exfat_full_scan = QCheckBox("exFAT 卷完整搜索孤立记录（较慢）")
         self.exfat_full_scan.setChecked(True)
@@ -221,6 +224,10 @@ class RecoveryWindow(QMainWindow):
         self.deep_png = QCheckBox("深度查找 PNG 图片（仅镜像）")
         self.deep_png.setToolTip("较慢；原名与目录未知。额外检查未分配空间中的连续 PNG，最大 256 MiB，可能与普通结果重复。")
         c.addWidget(self.deep_png)
+        self.reassemble_png = QCheckBox("尝试 PNG 碎片重组（两片段，需核对）")
+        self.reassemble_png.setToolTip("最多检查前 8 个簇边界及附近 128 个空闲尾簇，最大 8 MiB；有歧义时跳过。CRC 不证明原件一致。")
+        self.reassemble_png.setEnabled(False)
+        c.addWidget(self.reassemble_png)
         self.deep_jpeg = QCheckBox("深度查找 JPEG 照片（仅镜像）")
         self.deep_jpeg.setToolTip("检查未分配空间中的 JPEG，最大 64 MiB / 4000 万像素；原名和目录未知。")
         c.addWidget(self.deep_jpeg)
@@ -237,7 +244,18 @@ class RecoveryWindow(QMainWindow):
         self.fat32_scope_note = label("FAT32 镜像支持 PNG / JPEG / DOCX / XLSX 内容深扫；内容结果原名和目录未知，需核对。不支持 NTFS 旧日志。", "muted", True)
         self.fat32_scope_note.hide()
         c.addWidget(self.fat32_scope_note)
-        c.addWidget(label("2  选择工作与保存位置", "title"))
+        c.addWidget(label("2  可选：填写记得的名称或文件类型", "title"))
+        row = QHBoxLayout()
+        self.initial_search = QLineEdit()
+        self.initial_search.setPlaceholderText("文件名称或原路径中的关键词（可留空）")
+        self.initial_search.setClearButtonEnabled(True)
+        row.addWidget(self.initial_search, 1)
+        self.initial_kind = QComboBox()
+        self.initial_kind.addItems(FILE_KINDS)
+        row.addWidget(self.initial_kind)
+        c.addLayout(row)
+        c.addWidget(label("这些条件仅用于筛选本次查找结果，不缩小扫描范围。查找完成后可清除或更改。", "muted", True))
+        c.addWidget(label("3  选择工作与保存位置", "title"))
         row = QHBoxLayout()
         self.workspace = QLineEdit()
         self.workspace.setPlaceholderText("选择另一块磁盘上的文件夹")
@@ -280,7 +298,8 @@ class RecoveryWindow(QMainWindow):
         v.addWidget(tips)
         v.addStretch()
         for control in (self.mode, self.source_edit, self.source_button, self.partition,
-                        self.workspace, self.workspace_button, self.admin_button, self.scan_button):
+                        self.initial_search, self.initial_kind, self.workspace, self.workspace_button,
+                        self.admin_button, self.scan_button):
             control.ensurePolished()
             control.setMinimumHeight(control.sizeHint().height())
         self.home_scroll = QScrollArea()
@@ -289,6 +308,7 @@ class RecoveryWindow(QMainWindow):
         self.home_scroll.setWidget(page)
         self.pages.addWidget(self.home_scroll)
         self.partition.currentIndexChanged.connect(self.update_scan_options)
+        self.deep_png.toggled.connect(self.update_scan_options)
         self.deep_jpeg.toggled.connect(self.update_scan_options)
         self.update_scan_options()
 
@@ -305,10 +325,11 @@ class RecoveryWindow(QMainWindow):
         toolbar = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索文件名称或原路径…")
+        self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter_changed)
         toolbar.addWidget(self.search, 1)
         self.kind = QComboBox()
-        self.kind.addItems(["全部类型", "文档", "图片", "影音", "其他"])
+        self.kind.addItems(FILE_KINDS)
         self.kind.currentTextChanged.connect(self.filter_changed)
         toolbar.addWidget(self.kind)
         self.select_button = button("选择当前结果", self.select_visible)
@@ -461,7 +482,7 @@ class RecoveryWindow(QMainWindow):
         for w in (self.home_button, self.open_button, self.resume_button, self.source_button, self.workspace_button,
                   self.scan_button, self.mode, self.partition, self.preview_button, self.recover_button,
                   self.admin_button, self.back_results, self.acquire_button, self.read_timeout, self.read_retries,
-                  self.retry_acquisition_button, self.load_acquired_button):
+                  self.retry_acquisition_button, self.load_acquired_button, self.initial_search, self.initial_kind):
             w.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
         self.update_scan_options()
@@ -510,9 +531,11 @@ class RecoveryWindow(QMainWindow):
     def update_scan_options(self):
         choice = self.partition.currentData() or {}
         filesystem = choice.get("filesystem", "").lower()
-        fat32 = filesystem == "fat32"
+        fat32 = filesystem in ("fat", "fat12", "fat16", "fat32")
         idle = self.mode.isEnabled()
         image_options = self.mode.currentIndex() == 0
+        self.initial_search.setEnabled(idle and self.mode.currentIndex() != 2)
+        self.initial_kind.setEnabled(idle and self.mode.currentIndex() != 2)
         for option in (self.deep_png, self.deep_jpeg, self.deep_office):
             if not image_options:
                 option.setChecked(False)
@@ -523,13 +546,16 @@ class RecoveryWindow(QMainWindow):
         if not image_options or (filesystem and filesystem != "ntfs"):
             self.deep_log.setChecked(False)
         self.deep_log.setEnabled(idle and image_options and filesystem == "ntfs")
+        if not image_options or not self.deep_png.isChecked():
+            self.reassemble_png.setChecked(False)
+        self.reassemble_png.setEnabled(idle and image_options and self.deep_png.isChecked())
         if not image_options or not self.deep_jpeg.isChecked():
             self.reassemble_jpeg.setChecked(False)
         self.reassemble_jpeg.setEnabled(idle and image_options and self.deep_jpeg.isChecked())
         self.exfat_full_scan.setEnabled(idle and self.mode.currentIndex() == 1 and not fat32)
-        fat32_note = "FAT32 镜像支持 PNG / JPEG / DOCX / XLSX 内容深扫；内容结果原名和目录未知，需核对。不支持 NTFS 旧日志。"
+        fat32_note = "FAT12/16/32 镜像支持 PNG / JPEG / DOCX / XLSX 内容深扫；内容结果原名和目录未知，需核对。不支持 NTFS 旧日志。"
         if self.mode.currentIndex() == 1:
-            fat32_note = "FAT32 实时卷仅扫描删除记录；内容深扫请先创建镜像。完整卷搜索每次引擎调用最多等待 60 分钟，可取消。"
+            fat32_note = "FAT12/16/32 实时卷仅扫描删除记录；内容深扫请先创建镜像。完整卷搜索每次引擎调用最多等待 60 分钟，可取消。"
         self.fat32_scope_note.setText(fat32_note)
         self.fat32_scope_note.setVisible(fat32)
 
@@ -572,7 +598,7 @@ class RecoveryWindow(QMainWindow):
         def loaded(rows):
             for row in rows:
                 self.partition.addItem(f"{row['label']} · {format_size(row['size'])}", row)
-            self.task_label.setText(f"已识别 {len(rows)} 个 NTFS / exFAT / FAT32 分区")
+            self.task_label.setText(f"已识别 {len(rows)} 个 NTFS / exFAT / FAT12 / FAT16 / FAT32 分区")
         self.run_task("正在识别镜像分区…", lambda: inspect_image(path), loaded)
 
     def choose_workspace(self):
@@ -588,7 +614,7 @@ class RecoveryWindow(QMainWindow):
         work = self.workspace.text()
         mode = self.mode.currentIndex()
         if not choice or not work or mode == 2:
-            self.show_error("请选择 NTFS / exFAT / FAT32 来源和工作文件夹。整盘来源请先创建镜像。")
+            self.show_error("请选择 NTFS / exFAT / FAT12 / FAT16 / FAT32 来源和工作文件夹。整盘来源请先创建镜像。")
             return
         source = VolumeSource(choice["mount"]) if mode == 1 else Path(self.source_edit.text())
         destination = self.new_task_folder(work, "scan")
@@ -597,16 +623,18 @@ class RecoveryWindow(QMainWindow):
         filesystem = choice.get("filesystem", "").lower()
         exfat = filesystem == "exfat"
         exfat_directory_only = mode == 1 and exfat and not self.exfat_full_scan.isChecked()
-        full_fat_volume = mode == 1 and (filesystem == "fat32" or (exfat and not exfat_directory_only))
+        full_fat_volume = mode == 1 and (filesystem in ("fat", "fat12", "fat16", "fat32") or (exfat and not exfat_directory_only))
         deep_png = self.deep_png.isChecked()
+        reassemble_png = self.reassemble_png.isChecked()
         deep_log = self.deep_log.isChecked()
         deep_jpeg, reassemble = self.deep_jpeg.isChecked(), self.reassemble_jpeg.isChecked()
         deep_office = self.deep_office.isChecked()
-        if mode != 0 and any((deep_png, deep_log, deep_jpeg, reassemble, deep_office)):
+        initial_search, initial_kind = self.initial_search.text(), self.initial_kind.currentText()
+        if mode != 0 and any((deep_png, deep_log, deep_jpeg, reassemble, deep_office, reassemble_png)):
             self.show_error("实时卷不支持内容深扫、JPEG 碎片重组或旧日志恢复，请先创建镜像。")
             return
         if deep_log and filesystem != "ntfs":
-            name = {"exfat": "exFAT", "fat32": "FAT32"}.get(filesystem, "未知文件系统")
+            name = {"exfat": "exFAT", "fat12": "FAT12", "fat16": "FAT16", "fat32": "FAT32"}.get(filesystem, "未知文件系统")
             self.show_error(f"旧日志恢复仅支持 NTFS 镜像，当前来源为 {name}，请关闭旧日志选项。")
             return
         def operation():
@@ -617,10 +645,14 @@ class RecoveryWindow(QMainWindow):
             else:
                 backend = self.backend()
             return scan(source, destination, backend=backend, offset=offset, sector_size=sector,
-                        max_candidates=100000, deep_png=deep_png, deep_log=deep_log,
+                        max_candidates=100000, deep_png=deep_png, reassemble_png=reassemble_png, deep_log=deep_log,
                         deep_jpeg=deep_jpeg, reassemble_jpeg=reassemble, deep_office=deep_office)
         def loaded(report):
             self.load_report(destination, report)
+            self.search.setText(initial_search)
+            self.kind.setCurrentText(initial_kind)
+            self.initial_search.clear()
+            self.initial_kind.setCurrentIndex(0)
             self.task_label.setText("查找完成，请选择需要保存的文件。")
         self.run_task("正在开始查找…", operation, loaded)
 
@@ -847,7 +879,7 @@ class RecoveryWindow(QMainWindow):
             box.exec()
 
     def show_help(self):
-        QMessageBox.information(self, "使用拾回", "1. 选择 NTFS / exFAT / FAT32 卷或 raw 镜像。\n2. 选择其他磁盘上的工作文件夹。\n3. 可先创建只读镜像，再查找、预览和保存文件。\n\nNTFS / exFAT / FAT32 镜像支持 PNG / JPEG / DOCX / XLSX 内容深扫和有界 JPEG 碎片重组。内容结果原名和目录未知；碎片结果可能拼接错误，需逐个核对。\n实时卷不执行内容深扫，旧日志恢复仅支持 NTFS 镜像。\n采集坏区会明确记录并以零占位，可重试读取。\n中断的镜像扫描与采集可从“继续中断任务”打开进度文件。\n直接读取设备需要 Windows 管理员权限。\n\n不支持 BitLocker/EFS 解密、硬件维修、恢复已覆盖数据或逆转 SSD TRIM。软件不会修复、格式化或写入源设备。\n\n开源许可见 LICENSE 与 THIRD_PARTY_NOTICES.md。")
+        QMessageBox.information(self, "使用拾回", "1. 选择 NTFS / exFAT / FAT12 / FAT16 / FAT32 卷或 raw 镜像。\n2. 选择其他磁盘上的工作文件夹。\n3. 可先创建只读镜像，再查找、预览和保存文件。\n\nNTFS / exFAT / FAT12 / FAT16 / FAT32 镜像支持 PNG / JPEG / DOCX / XLSX 内容深扫和有界 PNG/JPEG 碎片重组。内容结果原名和目录未知；碎片结果可能拼接错误，需逐个核对。\n实时卷不执行内容深扫，旧日志恢复仅支持 NTFS 镜像。\n采集坏区会明确记录并以零占位，可重试读取。\n中断的镜像扫描与采集可从“继续中断任务”打开进度文件。\n直接读取设备需要 Windows 管理员权限。\n\n不支持 BitLocker/EFS 解密、硬件维修、恢复已覆盖数据或逆转 SSD TRIM。软件不会修复、格式化或写入源设备。\n\n开源许可见 LICENSE 与 THIRD_PARTY_NOTICES.md。")
 
     def restart_admin(self):
         try:
@@ -876,7 +908,7 @@ class RecoveryWindow(QMainWindow):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="拾回：免费 NTFS / exFAT / FAT32 文件恢复")
+    parser = argparse.ArgumentParser(description="拾回：免费 NTFS / exFAT / FAT12 / FAT16 / FAT32 文件恢复")
     parser.add_argument("--tsk-bin", type=Path)
     parser.add_argument("--session", type=Path)
     parser.add_argument("--workspace", type=Path)

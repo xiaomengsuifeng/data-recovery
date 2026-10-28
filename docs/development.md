@@ -1,6 +1,8 @@
 # 拾回 0.3.0rc2 开发说明
 
-核心支持 NTFS / 标准 exFAT / FAT32 镜像及 Windows 卷入口，桌面采用 PySide6 / Qt Widgets，元数据读取由独立 TSK 4.15.0 进程提供；FAT32 辅助进程复用同一文件系统句柄，避免逐目录重建孤立记录缓存。FAT32 支持元数据恢复及镜像内容深扫；[元数据实现及合成负例](milestones/22-fat32-recovery.md)、[实盘与此前包证据](milestones/23-fat32-usb-portable-package.md)、[镜像内容深扫](milestones/24-fat32-image-content-recovery.md)分别记录。JPEG 解析、只读采集、FAT32 分配位图和进度记录使用 Python 标准库，无新增核心依赖；桌面增加 PySide6-Essentials。自己的代码采用 MIT，第三方组件单独按其许可使用，见[第三方声明](../THIRD_PARTY_NOTICES.md)。
+2026-10-28 的 FAT12/16、FAT32 备用引导和 PNG 两片段开发入口、边界及真实引擎命令集中见 [FAT 扩展记录](milestones/27-fat-extensions.md)。新增 CLI `scan --reassemble-png` 会同时启用 PNG 深扫；会话保存该选项，续扫不得变更。包内 `validation/run_fat_extensions_acceptance.py --installed-runtime` 验收实际随包模块及工具。
+
+核心支持 NTFS / 标准 exFAT / FAT12 / FAT16 / FAT32 镜像及 Windows 卷入口，桌面采用 PySide6 / Qt Widgets，元数据读取由独立 TSK 4.15.0 进程提供；FAT32 辅助进程复用同一文件系统句柄，避免逐目录重建孤立记录缓存。FAT32 支持元数据恢复及镜像内容深扫；[元数据实现及合成负例](milestones/22-fat32-recovery.md)、[实盘与此前包证据](milestones/23-fat32-usb-portable-package.md)、[镜像内容深扫](milestones/24-fat32-image-content-recovery.md)分别记录。JPEG 解析、只读采集、FAT32 分配位图和进度记录使用 Python 标准库，无新增核心依赖；桌面增加 PySide6-Essentials。自己的代码采用 MIT，第三方组件单独按其许可使用，见[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 本机桌面开发
 
@@ -14,7 +16,7 @@ PYTHONPATH=src .venv/bin/python -B -m recovery_desktop --tsk-bin /absolute/path/
 
 Windows 开发环境使用 `.venv\Scripts\python.exe`。便携包用户直接运行 `Start-ShiHui.cmd`，无需以上步骤。`RECOVERY_TSK_BIN` 可指定工具目录；打包启动器自动设置它。
 
-Windows FAT32 完整扫描优先使用与 `fls.exe` 同目录、版本一致的 `fat32-scan.exe`。新便携包自带此程序；独立开发环境的构建方法和协议见仓库中的 `tools/native/README.md`，包内副本位于 `native/README.md`。没有辅助程序时保留原 `fls` 路径，但存在大量孤立目录的卷可能重复全盘读取。辅助进程不用于 NTFS、exFAT 或文件内容导出。
+Windows FAT32 完整扫描优先使用与 `fls.exe` 同目录、版本一致的 `fat32-scan.exe`。新便携包自带此程序；独立开发环境的构建方法和协议见仓库中的 `tools/native/README.md`，包内副本位于 `native/README.md`。增强程序通过 `fat32-recovery-v3` 能力协商，也用于 FAT32 预览与内容导出，支持残留簇链、活动 FAT1 和最大 512 KiB 簇。没有增强程序时普通旧布局保留原工具路径，特殊布局在创建扫描目录前拒绝。能力标识纳入后端身份，不同引擎的扫描记录不能混用；升级后应重新扫描，原记录仍可用对应旧包处理。NTFS/exFAT/FAT12/16 不使用此程序。[增强范围和独立门禁](milestones/26-fat32-enhanced-recovery.md)
 
 PowerShell 开发环境可使用以下命令，TSK 目录替换为本机实际位置：
 
@@ -45,7 +47,7 @@ python3 -B -m recovery_core validate-fixture /path/to/ntfs-fixture-ID --output /
 
 FAT32 使用同一 `scan / recover / resume-scan` 命令，无需 `--filesystem`。类型由 BPB 几何和数据簇数确认，不依赖 FAT32 文本标签；检查卷长度、FAT 容量、根簇及活动 FAT。元数据候选方法为 `fat32_metadata`、记录号为数字；名称证据记为 `fat32_directory_entry_unverified`，任一路径分量以下划线开头时保守记为 `fat32_name_incomplete` 并清空 `original_path`。预览和导出保留观察路径及警告。FAT32 镜像可启用 `--deep-png --deep-jpeg --deep-office`，JPEG 重组须与 `--deep-jpeg` 同用；`--deep-log` 仍在创建扫描目录前拒绝。实时卷仍不可内容深扫或续扫，应先采集镜像。FAT32 内容深扫及续扫使用 2026-10-27 内容版包或更新源码；2026-10-26 FAT32 包只支持元数据流程，旧 R4 包不支持 FAT32。
 
-`scan --deep-png` 额外扫描所选 NTFS / exFAT / FAT32 分区的未分配空间，`validate-fixture --deep-png` 在其 NTFS/exFAT 各阶段使用同一选项。默认仍只扫描删除记录。核心 `carving.py` 根据 NTFS `$Bitmap`、exFAT 分配位图或 FAT32 的 FAT 项找到连续未分配范围，只以 PNG 签名、块长度、关键块顺序、IHDR 字段、CRC 和 IEND 判断边界；不读取原件清单或推断原名。内容深度扫描不接受实时卷。FAT32 的保守分配策略与独立样本入口见[内容恢复里程碑](milestones/24-fat32-image-content-recovery.md)。
+`scan --deep-png` 额外扫描所选 NTFS / exFAT / FAT12 / FAT16 / FAT32 分区的未分配空间，`validate-fixture --deep-png` 在其 NTFS/exFAT 各阶段使用同一选项。默认仍只扫描删除记录。核心 `carving.py` 根据 NTFS `$Bitmap`、exFAT 分配位图或 FAT12/16/32 的 FAT 项找到连续未分配范围，只以 PNG 签名、块长度、关键块顺序、IHDR 字段、CRC 和 IEND 判断边界；不读取原件清单或推断原名。内容深度扫描不接受实时卷。FAT32 的保守分配策略与独立样本入口见[内容恢复里程碑](milestones/24-fat32-image-content-recovery.md)。
 
 `scan --deep-office` 在所选镜像分区的未分配空间查找连续 DOCX/XLSX。`office.py` 处理空闲区、跨块签名、候选和扫描断点，`ooxml.py` 使用标准库核对 ZIP/OPC 结构；不新增核心依赖。预览与导出重新验证范围、分配状态、结构、类型及 SHA-256，候选仍为 `exported_unverified`。格式边界、资源限制、独立文档验收命令集中维护于 [Office 内容扫描](milestones/18-office-content-recovery.md)。本轮 office 便携包包含该能力，构建后的验收单独记录于 [Office 增强包](milestones/19-office-portable-package.md)。
 
@@ -106,7 +108,7 @@ CLI 退出码：0 为完成（`verify` 还要求全部目标内容匹配且恢�
 
 程序不格式化、修复、锁定、冻结、创建快照或写入源卷。TSK 列表/版本输出与预览保存在内存，回收站索引临时读取使用指定工作目录。启动器禁止字节码写入。Windows 自身仍可能写入活动卷，因此 `live_volume_identity_only` 不等于镜像的 `unchanged` 内容证明。基本 NTFS 卷之外的存储拓扑和真实 Windows 行为仍需验收。
 
-TSK stdout 按预算读取、stderr 最多 1 MiB，同时排空两条管道；超限、超时、取消会终止并回收子进程。完整扫描的组合根列表最多 64 MiB，单目录列表最多 32 MiB，候选最多 100,000；已发现真实目录按记录号去重，已访问与待处理合计最多 100,000，达到预算明确保留未完成状态。可选 exFAT 卷快速范围仍限 2,000 个目录。桌面 FAT32 卷和 exFAT 卷完整搜索每次 TSK 调用最多 3,600 秒，其他桌面调用为 600 秒，CLI 默认 120 秒可调整。[完整目录遍历与 R4 验收](milestones/21-complete-directory-traversal.md) · [FAT32 实盘超时修复](milestones/23-fat32-usb-portable-package.md)
+TSK stdout 按预算读取、stderr 最多 1 MiB，同时排空两条管道；超限、超时、取消会终止并回收子进程。完整扫描的组合根列表最多 64 MiB，单目录列表最多 32 MiB，候选最多 100,000；已发现真实目录按记录号去重，已访问与待处理合计最多 100,000，达到预算明确保留未完成状态。可选 exFAT 卷快速范围仍限 2,000 个目录。桌面 FAT12/16/32 卷和 exFAT 卷完整搜索每次 TSK 调用最多 3,600 秒，其他桌面调用为 600 秒，CLI 默认 120 秒可调整。[完整目录遍历与 R4 验收](milestones/21-complete-directory-traversal.md) · [FAT32 实盘超时修复](milestones/23-fat32-usb-portable-package.md)
 
 PNG 以 1 MiB 块搜索、64 KiB 块校验，支持跨读取块边界的签名，但不跨已分配簇拼接。位图上限 64 MiB、单 PNG 上限 256 MiB、块数及签名尝试分别最多 100,000；重复签名解析的总读取预算为分区完整簇字节数的两倍。达到扫描上限报错，不写已完成会话。结构解析不展开图像压缩数据；实际解码由有内存和像素上限的 Qt 预览单独执行。
 
@@ -153,9 +155,9 @@ New-Item -ItemType Directory -Force .\artifacts
 
 ```powershell
 .\.venv\Scripts\python.exe tools\fetch_windows_runtime.py
-.\.venv\Scripts\python.exe -B tools\build_windows_bundle.py --output dist\ShiHui-0.3.0rc2-fat32-content-20261027-windows-x64
-.\.venv\Scripts\python.exe tools\audit_windows_pe.py dist\ShiHui-0.3.0rc2-fat32-content-20261027-windows-x64 --output artifacts\windows-pe-audit.json
-.\dist\ShiHui-0.3.0rc2-fat32-content-20261027-windows-x64\runtime\python.exe -B .\dist\ShiHui-0.3.0rc2-fat32-content-20261027-windows-x64\check_package.py
+.\.venv\Scripts\python.exe -B tools\build_windows_bundle.py --output dist\ShiHui-0.3.0rc2-fat32-enhanced-r5-20261027-windows-x64
+.\.venv\Scripts\python.exe tools\audit_windows_pe.py dist\ShiHui-0.3.0rc2-fat32-enhanced-r5-20261027-windows-x64 --output artifacts\windows-pe-audit.json
+.\dist\ShiHui-0.3.0rc2-fat32-enhanced-r5-20261027-windows-x64\runtime\python.exe -B .\dist\ShiHui-0.3.0rc2-fat32-enhanced-r5-20261027-windows-x64\check_package.py
 ```
 
 `tools/runtime-lock.json` 记录版本、来源、长度、SHA-256、选用模块和对应源码。下载器只下载构建依赖，软件恢复过程中不联网。错误归档或 `.incomplete` 文件会保留并报错，检查后移走该文件再重试。

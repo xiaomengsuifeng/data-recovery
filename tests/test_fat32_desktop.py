@@ -41,9 +41,17 @@ class Fat32CliTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(scan.call_args.args, (Path('fat32.img'), Path('session')))
         self.assertIs(scan.call_args.kwargs['backend'], backend.return_value)
-        for option in ('deep_png', 'deep_jpeg', 'deep_office', 'deep_log', 'reassemble_jpeg'):
+        for option in ('deep_png', 'deep_jpeg', 'deep_office', 'deep_log', 'reassemble_jpeg', 'reassemble_png'):
             self.assertFalse(scan.call_args.kwargs[option])
         self.assertEqual(json.loads(output.getvalue())['candidate_count'], 2)
+
+    def test_png_reassembly_enables_png_scan(self):
+        with patch.object(cli, 'Tsk'), patch.object(cli, 'scan', return_value={
+                'status': 'scanned', 'candidate_count': 0, 'warnings': []}) as scan, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(['scan', 'fat16.img', '--output', 'session', '--reassemble-png']), 0)
+        self.assertTrue(scan.call_args.kwargs['deep_png'])
+        self.assertTrue(scan.call_args.kwargs['reassemble_png'])
 
 
 @unittest.skipUnless(QT, 'Install desktop dependencies for GUI tests')
@@ -103,7 +111,7 @@ class Fat32DesktopTests(unittest.TestCase):
 
     def options(self):
         return (self.window.deep_png, self.window.deep_jpeg, self.window.deep_office,
-                self.window.deep_log, self.window.reassemble_jpeg)
+                self.window.deep_log, self.window.reassemble_jpeg, self.window.reassemble_png)
 
     def content_options(self):
         return (self.window.deep_png, self.window.deep_jpeg, self.window.deep_office,
@@ -159,6 +167,30 @@ class Fat32DesktopTests(unittest.TestCase):
         self.assertFalse(self.window.exfat_full_scan.isEnabled())
         self.assertTrue(all(not option.isChecked() and not option.isEnabled() for option in self.options()))
 
+    def test_legacy_fat_png_options_capture_and_reset(self):
+        for filesystem in ('FAT12', 'FAT16'):
+            with self.subTest(filesystem=filesystem):
+                self.select(filesystem)
+                self.assertTrue(self.window.fat32_scope_note.isVisible())
+                self.window.deep_png.setChecked(True)
+                self.assertTrue(self.window.reassemble_png.isEnabled())
+                self.window.reassemble_png.setChecked(True)
+                self.window.run_task = Mock()
+                self.window.start_scan()
+                operation = self.window.run_task.call_args.args[1]
+                self.window.deep_png.setChecked(False)
+                self.assertFalse(self.window.reassemble_png.isChecked())
+                self.assertFalse(self.window.reassemble_png.isEnabled())
+                self.window.backend = Mock(return_value=object())
+                with patch('recovery_desktop.app.scan') as scan:
+                    operation()
+                self.assertTrue(scan.call_args.kwargs['deep_png'])
+                self.assertTrue(scan.call_args.kwargs['reassemble_png'])
+                self.window.deep_png.setChecked(True)
+                self.window.reassemble_png.setChecked(True)
+                self.select(filesystem, mode=1)
+                self.assertFalse(self.window.reassemble_png.isEnabled())
+                self.assertFalse(self.window.reassemble_png.isChecked())
     def test_ntfs_log_reload_selection_cannot_start_on_unknown_source(self):
         self.select('NTFS')
         self.window.deep_log.setChecked(True)
@@ -279,7 +311,7 @@ class Fat32DesktopTests(unittest.TestCase):
         with patch('recovery_desktop.app.QMessageBox.information') as shown:
             self.window.show_help()
         text = shown.call_args.args[2]
-        self.assertIn('NTFS / exFAT / FAT32 镜像支持 PNG / JPEG / DOCX / XLSX', text)
+        self.assertIn('NTFS / exFAT / FAT12 / FAT16 / FAT32 镜像支持 PNG / JPEG / DOCX / XLSX', text)
         self.assertIn('内容结果原名和目录未知', text)
         self.assertIn('旧日志恢复仅支持 NTFS 镜像', text)
         self.assertNotIn('FAT32 当前仅支持元数据恢复', text)

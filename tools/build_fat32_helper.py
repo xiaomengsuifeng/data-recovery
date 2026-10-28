@@ -13,11 +13,14 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tools/native/fat32_scan.cpp"
+IO_SOURCE = ROOT / "tools/native/test_fat32_io.cpp"
+IO_RUNNER = ROOT / "tools/native/test_fat32_io.py"
 DEPENDENCIES = ("libewf.dll", "libvhdi.dll", "libvmdk.dll", "zlib.dll")
 
 
@@ -68,6 +71,9 @@ def build(tsk_root: Path, output: Path, cache: Path) -> Path:
     # Reject a modified TSK installation before copying or linking any part of it.
     inputs = {"tools/native/fat32_scan.cpp": sha(SOURCE),
               "tools/build_fat32_helper.py": sha(Path(__file__)),
+              "tools/native/test_fat32_io.cpp": sha(IO_SOURCE),
+              "tools/native/test_fat32_io.py": sha(IO_RUNNER),
+              "tests/fat32_fixture.py": sha(ROOT / "tests/fat32_fixture.py"),
               "tools/runtime-lock.json": sha(lock_path)}
     binary_files = []
     prefix = entries[binary.name]["prefix"]
@@ -98,10 +104,13 @@ def build(tsk_root: Path, output: Path, cache: Path) -> Path:
     (output / "headers").mkdir()
     (output / "source").mkdir()
     shutil.copy2(SOURCE, output / "source/fat32_scan.cpp")
+    shutil.copy2(IO_SOURCE, output / "source/test_fat32_io.cpp")
+    shutil.copy2(IO_RUNNER, output / "source/test_fat32_io.py")
     shutil.copy2(Path(__file__), output / "source/build_fat32_helper.py")
     for relative in binary_files:
         if relative.startswith("bin/"):
             shutil.copy2(tsk_root / relative, output / relative)
+    env["PATH"] = str(output / "bin") + os.pathsep + env["PATH"]
     with tarfile.open(archives["sleuthkit-4.15.0.tar.gz"]) as archive:
         for member in archive:
             parts = PurePosixPath(member.name).parts
@@ -155,13 +164,35 @@ def build(tsk_root: Path, output: Path, cache: Path) -> Path:
     fls_version = run([str(output / "bin/fls.exe"), "-V"]).strip()
     if version != fls_version or version != "The Sleuth Kit ver 4.15.0":
         raise ValueError("Helper version disagrees with locked TSK")
+    capabilities = run([str(executable), "--capabilities"]).strip()
+    if capabilities != "fat32-recovery-v3":
+        raise ValueError("Helper recovery capabilities missing")
+    harness = output / "io-test/test-fat32-io.exe"
+    harness.parent.mkdir()
+    for dependency in (output / "bin").glob("*.dll"):
+        shutil.copy2(dependency, harness.parent / dependency.name)
+    run([str(compiler), "/nologo", "/O2", "/MD", "/EHsc", "/std:c++17", "/utf-8",
+         "/DNOMINMAX", "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(output / "headers"),
+         str(output / "source/test_fat32_io.cpp"), "/Fo" + str(output / "test_fat32_io.obj"),
+         "/Fe" + str(harness), "/link", "/Brepro", "/INCREMENTAL:NO",
+         str(tsk_root / "lib/libtsk.lib"), *import_libraries,
+         "ws2_32.lib", "uuid.lib", "advapi32.lib", "ole32.lib"])
+    gate_result = output / "io-test-result.json"
+    run([sys.executable, "-B", str(IO_RUNNER), "--harness", str(harness), "--result", str(gate_result)])
+    gate = json.loads(gate_result.read_text(encoding="utf-8"))
+    if not gate.get("passed"):
+        raise ValueError("Native I/O fault gate failed")
     if sha(SOURCE) != inputs["tools/native/fat32_scan.cpp"] or sha(output / "source/fat32_scan.cpp") != inputs["tools/native/fat32_scan.cpp"]:
         raise ValueError("Helper source changed during build")
     for relative in binary_files:
         if sha(tsk_root / relative) != inputs["vendor/tsk/" + relative]:
             raise ValueError("TSK input changed during build")
     manifest = {"schema_version": 1, "architecture": "x86", "runtime_library": "/MD",
-                "version": version, "tsk_root": str(tsk_root), "compiler_version": compiler_version,
+                "version": version, "capabilities": capabilities,
+                "io_gate": {"passed": True, "cases": 51, "harness": harness.relative_to(output).as_posix(),
+                            "harness_sha256": sha(harness), "result": gate_result.name,
+                            "result_sha256": sha(gate_result)},
+                "tsk_root": str(tsk_root), "compiler_version": compiler_version,
                 "toolchain": {name: {"path": str(path), "sha256": sha(path)} for name, path in tools.items()},
                 "archives": {name: sha(path) for name, path in archives.items()}, "inputs": inputs,
                 "outputs": {path.relative_to(output).as_posix(): sha(path) for path in sorted((output / "bin").iterdir()) if path.is_file()}}

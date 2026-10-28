@@ -19,7 +19,7 @@ from unittest.mock import patch
 # This sibling also configures the fixture path for embedded Python, whose
 # isolated ._pth does not automatically include the validation directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run_fat32_acceptance import runtime_evidence, sources
+from run_fat32_acceptance import FAT32_CAPABILITY, runtime_evidence, sources
 
 
 def digest(path):
@@ -118,6 +118,8 @@ def main():
         require(window.model.rowCount() == 8, "Expected eight deleted FAT32 candidates")
         require(window.report["metadata_traversal"]["complete"], "Metadata traversal did not complete")
         result["backend"] = window.report["backend"]
+        require(result["backend"]["versions"].get("fat32-recovery") == FAT32_CAPABILITY,
+                "FAT32 desktop acceptance requires helper capability " + FAT32_CAPABILITY)
         result["candidate_count"] = window.model.rowCount()
         session = window.session
         result["session"] = str(session)
@@ -161,8 +163,8 @@ def main():
         output = window.last_output
         recovery = json.loads((output / "recovery.json").read_text(encoding="utf-8"))
         require(recovery["status"] == "completed", "Desktop export did not complete")
-        require(recovery["exported_unverified_count"] == 7 and recovery["partial_count"] == 1,
-                "Desktop export did not retain partial/unverified result states")
+        require(recovery["exported_unverified_count"] == 8 and recovery["partial_count"] == 0,
+                "Expected eight complete desktop exports that remain independently unverified")
         exported = {r["observed_path"]: r for r in recovery["results"]}
         checks = []
         for target in fixture["files"]:
@@ -172,19 +174,23 @@ def main():
             name = target["original_path"].replace("SHORT.TXT", "_HORT.TXT")
             item = exported[name]
             actual = output / item["saved_path"]
-            matches = digest(actual) == target["sha256"]
+            matches = actual.stat().st_size == target["size"] and digest(actual) == target["sha256"]
             require(matches == (target["expectation"] == "match"), "Independent content expectation differs: " + name)
-            if target["expectation"] == "partial":
-                require(item["status"] == "partial" and actual.stat().st_size == 512,
-                        "Fragmented retained-chain example was not reported as 512/900 partial")
-            else:
-                require(item["status"] == "exported_unverified", "Export was incorrectly treated as verified")
+            require(item["status"] == "exported_unverified", "Export was incorrectly treated as verified")
+            if name.endswith("/retained-chain.txt"):
+                require(matches and actual.stat().st_size == 900,
+                        "Retained-chain recovery did not preserve the complete 900-byte original")
             checks.append(dict(observed_path=name, status=item["status"], actual_size=actual.stat().st_size,
                                expected_size=target["size"], expectation=target["expectation"],
                                exact_content_match=matches))
+        require(len(checks) == 8 and sum(c["exact_content_match"] for c in checks) == 6
+                and sum(c["expectation"] == "not_match" for c in checks) == 2,
+                "Expected eight desktop candidates with six exact matches and two negative controls")
         result["export"] = dict(directory=str(output), checks=checks,
                                 positive_matches=sum(c["exact_content_match"] for c in checks),
-                                negative_controls=sum(c["expectation"] != "match" for c in checks))
+                                negative_controls=sum(c["expectation"] == "not_match" for c in checks),
+                                exported_unverified_count=recovery["exported_unverified_count"],
+                                partial_count=recovery["partial_count"])
         screenshot("04-fat32-export.png")
 
         with patch("recovery_desktop.app.QFileDialog.getOpenFileName",

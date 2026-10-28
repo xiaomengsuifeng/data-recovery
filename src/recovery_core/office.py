@@ -10,7 +10,7 @@ from .common import RecoveryError
 from .control import checkpoint, progress
 from .filesystems import identify
 from .journal import partial, save_partial
-from .ooxml import InvalidOffice, inspect_office, MAX_OFFICE_BYTES, MAX_EXPANDED_BYTES
+from .ooxml import InvalidOffice, inspect_office, MAX_OFFICE_BYTES, MAX_EXPANDED_BYTES, EndRecordIndex
 
 SIGNATURE = b"PK\x03\x04"
 SCAN_BLOCK = 1024 * 1024
@@ -81,6 +81,7 @@ def scan_office(image: Path, offset: int, sector_size: int, *, backend, max_cand
             if cursor >= end:
                 continue
             position = max(start, cursor)
+            end_records = EndRecordIndex(stream, end, budget)
             accepted_end = max(accepted_end, start)
             tail = b""
             if position > start:
@@ -108,7 +109,7 @@ def scan_office(image: Path, offset: int, sector_size: int, *, backend, max_cand
                     if attempts > MAX_SIGNATURE_CHECKS:
                         raise RecoveryError("Office signature count limit exceeded; scan incomplete.")
                     try:
-                        info = inspect_office(stream, absolute, end, budget=budget)
+                        info = inspect_office(stream, absolute, end, budget=budget, end_records=end_records)
                     except InvalidOffice:
                         continue
                     if len(candidates) >= max_candidates:
@@ -127,7 +128,7 @@ def scan_office(image: Path, offset: int, sector_size: int, *, backend, max_cand
                 tail = data[-3:]
                 position += len(block)
                 save_partial(dict(candidates=candidates, cursor=position, accepted_end=accepted_end,
-                                  scanned_bytes=scanned_bytes, attempts=attempts, budget=budget[0]))
+                                  scanned_bytes=scanned_bytes, attempts=attempts, budget=budget[0]), min_interval=1)
     progress("office", volume_bytes, volume_bytes, "Office 文档内容扫描完成")
     return candidates, {
         "status": "completed", "formats": ["docx", "xlsx"],

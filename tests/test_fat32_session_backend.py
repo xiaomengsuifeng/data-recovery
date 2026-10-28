@@ -2,6 +2,8 @@
 import copy
 import os
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -9,7 +11,7 @@ from unittest.mock import Mock, patch
 from recovery_core.common import RecoveryError
 from recovery_core.control import OperationCancelled, TaskControl, task_scope
 from recovery_core.tsk import Tsk
-from recovery_core.tsk_session import SessionFailure
+from recovery_core.tsk_session import Fat32Session, SessionFailure
 
 
 def file_record(name, inode, *, size=1):
@@ -63,6 +65,7 @@ class Fat32SessionTraversalTests(unittest.TestCase):
                 snapshots.append(copy.deepcopy(value))
 
         with patch('recovery_core.tsk.identify', return_value='fat32'), \
+                patch('recovery_core.tsk.fat32_boot_geometry', return_value=SimpleNamespace(active_fat=0, cluster_size=512, boot_sector=0)), \
                 patch('recovery_core.tsk._output_encoding', return_value='utf-8'), \
                 patch('recovery_core.tsk.partial', return_value=copy.deepcopy(saved)), \
                 patch('recovery_core.tsk.save_partial', new=save), \
@@ -144,6 +147,67 @@ class Fat32SessionTraversalTests(unittest.TestCase):
         self.assertIsNone(backend._fat32_session)
         self.assertIsInstance(session.exit_error, SessionFailure)
 
+    def test_sticky_source_failure_preserves_queue_and_can_resume_with_fresh_session(self):
+        for prefix, code in ((b'', 1), (b'x' * 9000, 1), (b'', 0)):
+            with self.subTest(diagnostic_prefix=len(prefix), code=code):
+                diagnostic = prefix + b'FAT32 source read failed during directory listing.\n'
+                session = FakeSession({b'ROOT\t/\n': directory_record('/first', 10) + directory_record('/second', 11),
+                                       b'DIR\t10\t/first/\n': (b'', diagnostic, code)})
+                backend, snapshots = self.backend(), []
+                with self.assertRaisesRegex(SessionFailure, 'source read failed'):
+                    self.scan(session, backend=backend, snapshots=snapshots)
+                self.assertEqual([request for request, _, _ in session.requests],
+                                 [b'ROOT\t/\n', b'DIR\t10\t/first/\n'])
+                self.assertEqual(snapshots[-1]['queue'], [['10', '/first'], ['11', '/second']])
+                self.assertEqual(snapshots[-1]['visited'], [])
+                self.assertEqual(snapshots[-1]['failed'], 0)
+                self.assertIsNone(backend.traversal_summary)
+                self.assertIsNone(backend._fat32_session)
+                self.assertIsInstance(session.exit_error, SessionFailure)
+                fresh = FakeSession({b'DIR\t10\t/first/\n': file_record('/first/a.txt', 20),
+                                     b'DIR\t11\t/second/\n': file_record('/second/b.txt', 21)})
+                rows, warnings, summary = self.scan(fresh, saved=snapshots[-1])
+                self.assertEqual([row['original_path'] for row in rows], ['/first/a.txt', '/second/b.txt'])
+                self.assertEqual(warnings, [])
+                self.assertTrue(summary['complete'])
+                self.assertEqual(len(fresh.requests), 2)
+
+    def test_real_pipe_sticky_frame_aborts_backend_and_reaps_process(self):
+        root = directory_record('/first', 10) + directory_record('/second', 11)
+        program = """
+import sys
+for index, request in enumerate(sys.stdin.buffer):
+    if index == 0:
+        sys.stdout.buffer.write(sys.argv[1].encode('ascii') + b'\\0' + b'0\\n')
+        sys.stdout.buffer.flush()
+        sys.stderr.buffer.write(b'\\0END\\n')
+    else:
+        sys.stdout.buffer.write(b'\\0' + b'1\\n')
+        sys.stdout.buffer.flush()
+        sys.stderr.buffer.write(b'FAT32 source read failed during directory listing.\\n\\0END\\n')
+    sys.stderr.buffer.flush()
+"""
+        session = Fat32Session([sys.executable, '-u', '-B', '-c', program, root])
+        backend, snapshots = self.backend(), []
+        with patch('recovery_core.tsk.identify', return_value='fat32'), \
+                patch('recovery_core.tsk.fat32_boot_geometry', return_value=SimpleNamespace(active_fat=0, cluster_size=512, boot_sector=0)), \
+                patch('recovery_core.tsk._output_encoding', return_value='utf-8'), \
+                patch('recovery_core.tsk.partial', return_value=None), \
+                patch('recovery_core.tsk.save_partial', side_effect=lambda value: snapshots.append(copy.deepcopy(value))), \
+                patch('recovery_core.tsk.Fat32Session', return_value=session), \
+                patch.object(session, 'listing', wraps=session.listing) as listing:
+            with self.assertRaisesRegex(SessionFailure, 'source read failed'):
+                backend.scan(Path('fixture.img'), 0, 512)
+        self.assertEqual([call.args[0] for call in listing.call_args_list],
+                         [b'ROOT\t/\n', b'DIR\t10\t/first/\n'])
+        self.assertEqual(snapshots[-1]['queue'], [['10', '/first'], ['11', '/second']])
+        self.assertEqual(snapshots[-1]['visited'], [])
+        self.assertEqual(snapshots[-1]['failed'], 0)
+        self.assertIsNone(backend._fat32_session)
+        self.assertIsNone(backend.traversal_summary)
+        self.assertIsNotNone(session.process.poll())
+        self.assertTrue(all(getattr(session.process, name).closed for name in ('stdin', 'stdout', 'stderr')))
+
     def test_directory_budget_preserves_pending_tail_and_closes_one_session(self):
         session = FakeSession({b'ROOT\t/\n': directory_record('/first', 10),
                                b'DIR\t10\t/first/\n': directory_record('/first/second', 11)})
@@ -206,6 +270,7 @@ class Fat32SessionTraversalTests(unittest.TestCase):
                     self.assertEqual(timeout, 3)
 
                 with patch('recovery_core.tsk.identify', return_value=filesystem), \
+                        patch('recovery_core.tsk.fat32_boot_geometry', return_value=SimpleNamespace(active_fat=0, cluster_size=512, boot_sector=0)), \
                         patch('recovery_core.tsk.run_bounded', side_effect=output), \
                         patch('recovery_core.tsk.partial', return_value=None), \
                         patch('recovery_core.tsk.save_partial'), \
@@ -255,6 +320,8 @@ class Fat32SessionVersionTests(unittest.TestCase):
         def output(command, stream, *, limit, timeout):
             calls.append(command)
             self.assertEqual((limit, timeout), (4096, 10))
+            if command[-1] == '--capabilities':
+                raise RecoveryError('TSK exited with 2: Expected image, positive sector size, and nonnegative sector offset.')
             stream.write(versions[Path(command[0]).stem])
         with patch('recovery_core.tsk.run_bounded', side_effect=output), \
                 patch('recovery_core.tsk._output_encoding', return_value='utf-8'):
@@ -273,8 +340,8 @@ class Fat32SessionVersionTests(unittest.TestCase):
         backend = self.construct(versions, calls)
         self.assertEqual(backend.executables['fat32-scan'], str(helper))
         self.assertEqual(backend.versions['fat32-scan'], backend.versions['fls'])
-        self.assertEqual(calls[-1], [str(helper), '--version'])
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[-2:], [[str(helper), '--version'], [str(helper), '--capabilities']])
+        self.assertEqual(len(calls), 4)
 
     def test_helper_version_mismatch_is_rejected_before_any_scan(self):
         (self.root / ('fat32-scan' + self.extension)).touch()

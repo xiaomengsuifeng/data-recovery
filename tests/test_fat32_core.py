@@ -60,10 +60,10 @@ class Fat32GeometryTests(unittest.TestCase):
 
     def test_sector_and_cluster_size_boundaries(self):
         for sector in (512, 1024, 2048, 4096):
-            for per_cluster in (1, 32768 // sector):
+            for per_cluster in (1, 32768 // sector, 128):
                 with self.subTest(sector=sector, per_cluster=per_cluster):
                     self.assertEqual(boot_format(boot(sector=sector, per_cluster=per_cluster)), ("fat32", sector))
-        for sector, per_cluster in ((256, 1), (8192, 1), (512, 0), (512, 3), (512, 128), (4096, 16)):
+        for sector, per_cluster in ((256, 1), (8192, 1), (512, 0), (512, 3), (512, 255), (4096, 129)):
             with self.subTest(sector=sector, per_cluster=per_cluster), self.assertRaises(RecoveryError):
                 boot_format(boot(sector=sector, per_cluster=per_cluster))
 
@@ -90,17 +90,17 @@ class Fat32GeometryTests(unittest.TestCase):
             boot_format(boot(clusters=0x0fffffef))
         self.assertEqual(boot_format(boot(clusters=0x0fffffee)), ("fat32", 512))
 
-    def test_only_supported_active_fat_and_optional_boot_fields(self):
+    def test_active_fat_index_and_optional_boot_fields(self):
         for copies in (1, 2):
-            for flags in (0, 0x80):
+            for flags in (0, 0x0f, *(0x80 | index for index in range(copies))):
                 data = boot(copies=copies)
                 struct.pack_into("<H", data, 40, flags)
                 struct.pack_into("<HH", data, 48, 0xffff, 0)
                 self.assertEqual(boot_format(data), ("fat32", 512))
-        for flags in (0x81, 0x82, 0x8f):
-            data = boot()
+        for copies, flags in ((1, 0x81), (2, 0x82), (2, 0x8f)):
+            data = boot(copies=copies)
             struct.pack_into("<H", data, 40, flags)
-            with self.subTest(flags=flags), self.assertRaisesRegex(RecoveryError, "活动 FAT"):
+            with self.subTest(copies=copies, flags=flags), self.assertRaisesRegex(RecoveryError, "活动 FAT"):
                 boot_format(data)
 
     def test_geometry_offset_source_bounds_and_sector_mismatch(self):
@@ -219,4 +219,4 @@ class Fat32MetadataTests(unittest.TestCase):
         self.assertEqual(parse_body(record(inode="24-128-1"), "exfat")[0], [])
         self.assertEqual(parse_body(record(inode="24-128-1"), "ntfs")[0][0]["path_evidence"], "filesystem_entry")
         with self.assertRaises(RecoveryError):
-            parse_body(record(), "fat16")
+            parse_body(record(), "fat64")

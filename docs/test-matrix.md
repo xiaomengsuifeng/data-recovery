@@ -1,5 +1,11 @@
 # 自动测试与覆盖矩阵
 
+2026-10-28 软件收尾新增 `test_initial_filters.py`：扫描前名称/路径和类型组合、Unicode、空/无匹配、条件捕获、失败/取消重试、旧记录与续扫隔离，共 12 项测试。本轮严格无跳过回归、包内运行时、真实引擎与四档缩放的独立证据见 [软件收尾记录](milestones/28-software-closure.md)及新 ZIP 旁的验收报告；此前受符号链接权限限制的结果保留为历史记录。
+
+2026-10-28 新增 `test_legacy_fat.py`、`test_fat32_boot_backup.py`、`test_png_fragments.py`，并扩展 CLI、桌面选项和真实 helper 门禁。FAT12/16 的十种布局、四类内容及 FAT32 备份引导/PNG 重组联合场景由 `run_fat_extensions_acceptance.py` 独立验收；计数、来源和环境限制见 [FAT 扩展记录](milestones/27-fat-extensions.md)及 ZIP 外置报告。
+
+2026-10-27 FAT32 增强版新增残留链、活动 FAT1、大簇和旧 helper 能力门禁回归，并补充密集 ZIP 的 Office 校验读取预算、内嵌及重叠文档回归。普通 Python 全量测试、真实原生引擎门禁与大簇全流程、专用 USB 镜像内容恢复以及包内 Qt 验收分别留证；本轮最终计数、覆盖率和结果统一见 [增强验收记录](milestones/26-fat32-enhanced-recovery.md)及新 ZIP 旁外置报告。下列旧轮次数据保留为历史记录。
+
 2026-10-27 打包收尾的管理员源码回归为 **723/723 项全部通过、4,682 个参数子用例、零失败/错误/跳过**，行覆盖 92.57%、分支覆盖 85.64%。此前两项符号链接权限用例已实际执行通过；新增 9 项包内运行时来源回归，清单测试覆盖内容验收脚本及独立夹具。包内结果另以新 ZIP 旁外置报告为准。[后续补验与新包说明](milestones/25-fat32-content-portable-package.md)
 
 2026-10-27 FAT32 镜像内容深扫后的最终普通权限回归为 **714 项：712 通过、2 跳过、0 失败/错误**，4,667 个参数子用例；行覆盖 92.56%、分支覆盖 85.59%。两项既有符号链接测试受当前 Windows 创建权限限制，严格 `--require-no-skips` 返回 1、状态 `incomplete`，不能声称全套无跳过通过。真实 TSK 的三种合成布局各 4/4 内容匹配并排除 12 个负例，原生 Qt 内容流程及元数据回归通过。[本轮范围、报告及剩余验收](milestones/24-fat32-image-content-recovery.md)

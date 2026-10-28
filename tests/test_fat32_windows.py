@@ -24,7 +24,7 @@ class Fat32WindowsTests(unittest.TestCase):
             identity = windows.volume_identity('z:')
         self.assertEqual(identity, dict(row, kind='windows_volume', path='\\\\.\\Z:'))
         self.assertEqual(query.call_count, 2)
-        self.assertIn("@('NTFS', 'exFAT', 'FAT32')", query.call_args.args[0])
+        self.assertIn("@('NTFS', 'exFAT', 'FAT32', 'FAT', 'FAT12', 'FAT16')", query.call_args.args[0])
 
     def test_fat32_boot_uses_partition_size_as_geometry_bound(self):
         identity = dict(volume(), path='\\\\.\\Z:')

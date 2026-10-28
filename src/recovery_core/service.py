@@ -18,6 +18,7 @@ from .recycle_bin import InvalidRecycleMetadata, pair_key, parse_dollar_i
 from .tsk import ATTRIBUTE_ID, Tsk
 from .control import checkpoint, progress
 from .filesystems import identify, boot_format, exfat_geometry, fat32_geometry
+from .legacy_fat import legacy_fat_geometry
 from .partitions import validate_partition_bounds
 from .windows import VolumeSource, ensure_safe_locations, read_volume_boot, volume_identity
 
@@ -29,16 +30,14 @@ def validate_geometry(image: Path, offset: int, sector_size: int) -> None:
         raise RecoveryError("Invalid sector offset or sector size.")
     if offset * sector_size + 512 > image.stat().st_size:
         raise RecoveryError("The filesystem boot sector is outside the image.")
-    with image.open("rb") as stream:
-        stream.seek(offset * sector_size)
-        boot = stream.read(512)
-    filesystem, actual_sector = boot_format(boot)
-    if actual_sector != sector_size:
-        raise RecoveryError("Filesystem sector size differs from --sector-size.")
+    filesystem = identify(image, offset, sector_size)
     if filesystem == "exfat":
         exfat_geometry(image, offset, sector_size)
     elif filesystem == "fat32":
         fat32_geometry(image, offset, sector_size)
+        validate_partition_bounds(image, offset, sector_size)
+    elif filesystem in ("fat12", "fat16"):
+        legacy_fat_geometry(image, offset, sector_size)
         validate_partition_bounds(image, offset, sector_size)
 
 
@@ -95,12 +94,13 @@ def _associate_recycle(candidates: list[dict], backend: Tsk, image: Path,
 def scan(image: Path | VolumeSource, output: Path, *, backend: Tsk, offset: int = 0,
          sector_size: int = 512, max_candidates: int = 10000, deep_png: bool = False,
          deep_log: bool = False, deep_jpeg: bool = False, reassemble_jpeg: bool = False,
-         deep_office: bool = False) -> dict:
+         deep_office: bool = False, reassemble_png: bool = False) -> dict:
     options = dict(max_candidates=max_candidates, deep_png=deep_png, deep_log=deep_log,
-                   deep_jpeg=deep_jpeg, reassemble_jpeg=reassemble_jpeg, deep_office=deep_office)
+                   deep_jpeg=deep_jpeg, reassemble_jpeg=reassemble_jpeg, deep_office=deep_office,
+                   reassemble_png=reassemble_png)
     _validate_scan_options(options)
     if isinstance(image, VolumeSource):
-        if deep_log or deep_png or deep_jpeg or reassemble_jpeg or deep_office:
+        if deep_log or deep_png or deep_jpeg or reassemble_jpeg or deep_office or reassemble_png:
             raise RecoveryError("内容深度扫描和旧日志恢复仅支持镜像文件，请先采集镜像。")
         identity = volume_identity(image.mount)
         ensure_safe_locations(identity, output)
@@ -113,6 +113,8 @@ def scan(image: Path | VolumeSource, output: Path, *, backend: Tsk, offset: int 
         identity = image_identity(image)
     filesystem = identify(image, offset, sector_size)
     _validate_filesystem_options(filesystem, options)
+    if isinstance(backend, Tsk):
+        backend.validate_source(image, offset, sector_size)
     directory = new_directory(output)
     state = {"schema_version": 1, "kind": "scan_checkpoint", "checkpoint_version": 1,
              "prototype_version": __version__, "status": "running", "source": identity,
@@ -126,10 +128,13 @@ def scan(image: Path | VolumeSource, output: Path, *, backend: Tsk, offset: int 
 
 def _validate_scan_options(options):
     legacy = {"max_candidates", "deep_png", "deep_log", "deep_jpeg", "reassemble_jpeg"}
-    if (not isinstance(options, dict) or set(options) not in (legacy, legacy | {"deep_office"})
+    if (not isinstance(options, dict) or not legacy <= set(options)
+            or set(options) - legacy - {"deep_office", "reassemble_png"}
             or type(options["max_candidates"]) is not int or not 1 <= options["max_candidates"] <= 100000
             or any(type(options[key]) is not bool for key in ("deep_png", "deep_log", "deep_jpeg", "reassemble_jpeg"))
             or ("deep_office" in options and type(options["deep_office"]) is not bool)
+            or ("reassemble_png" in options and type(options["reassemble_png"]) is not bool)
+            or (options.get("reassemble_png", False) and not options["deep_png"])
             or (options["reassemble_jpeg"] and not options["deep_jpeg"])):
         raise RecoveryError("Invalid deep scan options or --max-candidates (1..100000).")
 
@@ -208,7 +213,8 @@ def _continue_scan_locked(directory, state, backend):
         _validate_candidates(candidates)
         summaries = {"carving": None, "jpeg": None, "office": None, "ntfs_log": None}
         for enabled, stage, key, function, extra in (
-                (options["deep_png"], "png", "carving", carving.scan_png, {}),
+                (options["deep_png"], "png", "carving", carving.scan_png,
+                 {"reassemble": True} if options.get("reassemble_png", False) else {}),
                 (options["deep_jpeg"], "jpeg", "jpeg", jpeg.scan_jpeg, {"reassemble": options["reassemble_jpeg"]}),
                 (options.get("deep_office", False), "office", "office", office.scan_office, {}),
                 (options["deep_log"], "log", "ntfs_log", ntfs_log.scan_log, {})):
@@ -242,20 +248,26 @@ def _continue_scan_locked(directory, state, backend):
             "warnings": warnings, "scan_options": {k: v for k, v in options.items() if k != "max_candidates"},
             **summaries,
             "limitations": [
-                "Deleted NTFS/exFAT/FAT32 records and allocation pointers may refer to reused content; export does not prove integrity.",
+                "Deleted NTFS/exFAT/FAT records and allocation pointers may refer to reused content; export does not prove integrity.",
                 "Content carving generates names, may duplicate metadata candidates, and cannot establish original paths.",
                 "Office carving accepts bounded contiguous DOCX/XLSX containers; structure and CRC checks do not prove original document content.",
-                "JPEG reconstruction is bounded and uncertain; unsupported fragmentation is not silently declared recovered.",
+                "PNG/JPEG reconstruction is bounded and uncertain; unsupported fragmentation is not silently declared recovered.",
                 "NTFS log evidence is format-dependent; missing ranges remain explicit fragments.",
                 "No EFS/BitLocker decryption, overwritten-byte recovery, or TRIM reversal is provided."]}
         if "metadata_traversal" in state:
             report["metadata_traversal"] = state["metadata_traversal"]
-        if state["filesystem"] == "fat32":
+        if state["filesystem"] in ("fat12", "fat16", "fat32"):
             report["limitations"].append(
-                "FAT32 deletion may erase short-name initials and allocation chains; surviving long names and guessed data runs require independent verification.")
+                "FAT deletion may erase short-name initials and allocation chains; surviving long names and guessed data runs require independent verification.")
             if options["deep_png"] or options["deep_jpeg"] or options.get("deep_office", False):
                 report["limitations"].append(
-                    "FAT32 carving uses free data clusters only; mirrored FAT copies are combined conservatively, and allocated clusters, slack and original names are not recovered by content scanning.")
+                    "FAT carving uses free data clusters only; mirrored FAT copies are combined conservatively, and allocated clusters, slack and original names are not recovered by content scanning.")
+        if state["filesystem"] == "fat32":
+            selected = fat32_geometry(image, offset, sector_size,
+                                      length=identity.get("size")).boot_sector
+            report["fat32_boot_sector"] = selected
+            if selected:
+                warnings.append(f"FAT32 主引导无效，使用第 {selected} 扇区的备份引导只读解释；未修复或写入来源。")
         if identity.get("kind") == "windows_volume":
             report["limitations"].append("Live volume identity is checked, but the OS may change its contents during recovery.")
         atomic_json(directory / "session.json", report, exclusive=True)
@@ -316,14 +328,14 @@ def _validate_candidates(candidates) -> None:
             office.validate_candidate(candidate)
         elif method == "ntfs_log":
             ntfs_log.validate_candidate(candidate)
-        elif method in ("ntfs_metadata", "exfat_metadata", "fat32_metadata"):
+        elif method in ("ntfs_metadata", "exfat_metadata", "fat12_metadata", "fat16_metadata", "fat32_metadata"):
             pattern = ATTRIBUTE_ID if method == "ntfs_metadata" else re.compile(r"[0-9]{1,20}")
             if (not isinstance(candidate.get("inode"), str) or not pattern.fullmatch(candidate["inode"])
                     or "carving" in candidate or "ntfs_log" in candidate):
                 raise RecoveryError("Invalid NTFS attribute ID or extraction descriptor.")
-            if method == "fat32_metadata" and (type(candidate.get("size")) is not int
+            if method in ("fat12_metadata", "fat16_metadata", "fat32_metadata") and (type(candidate.get("size")) is not int
                                                or not 0 <= candidate["size"] <= 0xffffffff):
-                raise RecoveryError("Invalid FAT32 file size.")
+                raise RecoveryError("Invalid FAT file size.")
         else:
             raise RecoveryError("Unsupported recovery method.")
         if type(candidate.get("size")) is not int or not 0 <= candidate["size"] < 1 << 63:

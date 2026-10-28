@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .common import RecoveryError
 from .control import checkpoint, progress
-from .filesystems import identify
+from .filesystems import identify, fat32_boot_geometry
 from .journal import partial, save_partial
 from .tsk_session import Fat32Session, SessionFailure
 
@@ -32,6 +32,7 @@ EXFAT_DIRECTORY_CANDIDATE_LIMIT = 100000
 METADATA_DIRECTORY_LIMIT = 100000
 METADATA_CANDIDATE_LIMIT = 100000
 METADATA_WARNING_LIMIT = 100000
+FAT32_CAPABILITY = "fat32-recovery-v3"
 
 
 def _output_encoding() -> str:
@@ -181,7 +182,7 @@ def run_bounded(command: list[str], output, *, limit: int, timeout: float) -> No
 
 
 def parse_body(text: str, filesystem: str = "ntfs") -> tuple[list[dict], list[str]]:
-    if filesystem not in ("ntfs", "exfat", "fat32"):
+    if filesystem not in ("ntfs", "exfat", "fat12", "fat16", "fat32"):
         raise RecoveryError("Unsupported metadata filesystem.")
     candidates, warnings = [], []
     seen = set()
@@ -228,22 +229,22 @@ def parse_body(text: str, filesystem: str = "ntfs") -> tuple[list[dict], list[st
                            "warnings": [], "kind": "file"})
         if filesystem == "exfat":
             candidates[-1]["recovery_method"] = "exfat_metadata"
-        elif filesystem == "fat32":
+        elif filesystem in ("fat12", "fat16", "fat32"):
             if size_value > 0xffffffff:
-                raise RecoveryError(f"Invalid FAT32 file size at line {number}.")
+                raise RecoveryError(f"Invalid {filesystem.upper()} file size at line {number}.")
             item = candidates[-1]
-            item["recovery_method"] = "fat32_metadata"
-            item["path_evidence"] = "fat32_directory_entry_unverified"
-            item["warnings"].append("FAT32 删除可能清除簇链；引擎按残留记录推测数据位置，导出后需核对内容。")
+            item["recovery_method"] = filesystem + "_metadata"
+            item["path_evidence"] = filesystem + "_directory_entry_unverified"
+            item["warnings"].append(f"{filesystem.upper()} 删除可能清除簇链；引擎按残留记录推测数据位置，导出后需核对内容。")
             # fls substitutes '_' for a deleted 8.3 name's erased first byte.
             # It does not distinguish that placeholder from a literal '_'.
             # Be conservative for any affected component, including parents.
             if any(part.startswith("_") for part in name.replace("\\", "/").split("/")):
                 item["original_path"] = None
-                item["path_evidence"] = "fat32_name_incomplete"
-                item["warnings"].append("FAT32 路径含下划线开头的名称，可能缺少短文件名首字符；保留观察路径，不猜测原名。")
+                item["path_evidence"] = filesystem + "_name_incomplete"
+                item["warnings"].append(f"{filesystem.upper()} 路径含下划线开头的名称，可能缺少短文件名首字符；保留观察路径，不猜测原名。")
             else:
-                item["warnings"].append("FAT32 名称来自残留目录项，长文件名关联未经独立原件验证。")
+                item["warnings"].append(f"{filesystem.upper()} 名称来自残留目录项，长文件名关联未经独立原件验证。")
     return candidates, warnings
 
 
@@ -280,6 +281,28 @@ class Tsk:
                 raise RecoveryError("FAT32 helper and TSK versions differ; use tools from the same release.")
             self.executables["fat32-scan"] = str(helper)
             self.versions["fat32-scan"] = version
+            with io.BytesIO() as output:
+                try:
+                    run_bounded([str(helper), "--capabilities"], output, limit=4096, timeout=10)
+                except RecoveryError as exc:
+                    # The original listing-only helper rejects unknown arguments.
+                    # Do not treat timeouts, corrupt output or other failures as legacy support.
+                    if "Expected image, positive sector size, and nonnegative sector offset." not in str(exc):
+                        raise
+                else:
+                    capability = _decode_output(output.getvalue()).strip()
+                    if capability != FAT32_CAPABILITY:
+                        raise RecoveryError("Unsupported FAT32 helper capabilities; use the matching portable package.")
+                    self.versions["fat32-recovery"] = capability
+
+    def validate_source(self, image: Path, offset: int, sector_size: int) -> None:
+        if identify(image, offset, sector_size) != "fat32":
+            return
+        volume = fat32_boot_geometry(image, offset, sector_size)
+        enhanced = (getattr(self, "versions", {}).get("fat32-recovery") == FAT32_CAPABILITY
+                    and "fat32-scan" in self.executables)
+        if (volume.active_fat or volume.cluster_size > 32768 or volume.boot_sector) and not enhanced:
+            raise RecoveryError("此 FAT32 备份引导、活动 FAT 或大簇布局需要新版 FAT32 恢复引擎；请使用最新便携包。")
 
     def command(self, tool: str, image: Path, offset: int, sector_size: int) -> list[str]:
         return [self.executables[tool], "-i", "raw", "-f", identify(image, offset, sector_size), "-b", str(sector_size),
@@ -304,6 +327,11 @@ class Tsk:
                 raise RecoveryError("Unsupported FAT32 helper listing request.")
             raw, diagnostic, code = session.listing(request.encode("utf-8"), limit=limit, timeout=self.timeout)
             detail = _decode_output(diagnostic[:8192], errors="replace").strip()
+            # A raw-read failure invalidates the helper's entire cached image,
+            # unlike a damaged directory. Preserve the unvisited resume queue.
+            # Inspect all bounded diagnostic bytes, not only the display prefix.
+            if b"FAT32 source read failed during directory listing." in diagnostic:
+                raise SessionFailure(f"FAT32 helper source read failed: {detail}")
             if code:
                 raise RecoveryError(f"TSK exited with {code}: {detail}")
             if diagnostic:
@@ -333,6 +361,7 @@ class Tsk:
         return text
 
     def scan(self, image: Path, offset: int, sector_size: int) -> tuple[list[dict], list[str]]:
+        self.validate_source(image, offset, sector_size)
         helper = getattr(self, "executables", {}).get("fat32-scan")
         if helper and identify(image, offset, sector_size) == "fat32":
             # One FS context retains TSK's parent/orphan caches. The ordinary
@@ -587,6 +616,13 @@ class Tsk:
         valid = ATTRIBUTE_ID.fullmatch(inode) if filesystem == "ntfs" else re.fullmatch(r"[0-9]+", inode)
         if not valid:
             raise RecoveryError("Invalid or unsupported filesystem record identifier.")
+        if filesystem == "fat32":
+            self.validate_source(image, offset, sector_size)
+            if getattr(self, "versions", {}).get("fat32-recovery") == FAT32_CAPABILITY:
+                command = [self.executables["fat32-scan"], "--extract", str(image),
+                           str(sector_size), str(offset), inode]
+                run_bounded(command, output, limit=limit, timeout=self.timeout)
+                return
         command = self.command("icat", image, offset, sector_size)
         command += ["-r", str(image), inode]
         run_bounded(command, output, limit=limit, timeout=self.timeout)

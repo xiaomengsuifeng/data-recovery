@@ -116,7 +116,7 @@ def create_fixture(directory: Path, *, offset: int = 0, active_fat: int | None =
         return entry
 
     add("retained-chain.txt", b"RETAIN~1TXT", [10, 14], (b"retained-head\n" * 40 + b"retained-tail\n" * 40)[:900],
-        expectation="partial")
+        expectation="match")
     add("cleared-contiguous.txt", b"CONTIG~1TXT", [20, 21], (b"contiguous-unallocated\n" * 45)[:900])
     add("中文长文件名-验证.txt", b"CHINES~1TXT", [30], "独立 FAT32 中文原件。\n".encode("utf-8"))
     add("SHORT.TXT", b"SHORT   TXT", [31], b"Deleted short name loses its first letter.\n", long_name=False)

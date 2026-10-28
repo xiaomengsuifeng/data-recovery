@@ -463,7 +463,7 @@ def scan_jpeg(image: Path, offset: int, sector_size: int, *, backend, max_candid
                 position += len(block)
                 tail = data[-2:]
                 save_partial(dict(candidates=candidates, cursor=position, checks=checks,
-                                  ambiguous=ambiguous, limited=limited, budget=budget))
+                                  ambiguous=ambiguous, limited=limited, budget=budget), min_interval=1)
     return candidates, dict(status="completed", format="jpeg", candidate_count=len(candidates),
         scope=identify(image, offset, sector_size) + "_unallocated_clusters",
         reconstructed_count=sum(c["carving"]["reconstructed"] for c in candidates), signature_checks=checks,

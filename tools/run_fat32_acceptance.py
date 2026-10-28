@@ -29,12 +29,11 @@ else:
 import fat32_fixture
 import recovery_core
 from fat32_fixture import create_fixture
-from recovery_core.common import RecoveryError
 from recovery_core.control import OperationCancelled, TaskControl, task_scope
 from recovery_core.partitions import inspect_image
 from recovery_core.preview import preview
 from recovery_core.service import scan, resume_scan, recover
-from recovery_core.tsk import Tsk, _output_encoding
+from recovery_core.tsk import FAT32_CAPABILITY, Tsk, _output_encoding
 from recovery_core.verification import verify
 
 
@@ -155,7 +154,7 @@ def sources(*, desktop_script=None):
     return {p.relative_to(ROOT).as_posix(): digest(p) for p in sorted(paths)}
 
 
-def native_listing(backend, image, offset, directory):
+def native_listing(backend, image, offset, directory, *, active_fat=None):
     command = backend.command("fls", image, offset, 512) + ["-r", "-d", "-m", "/", str(image)]
     started = time.perf_counter()
     result = subprocess.run(command, capture_output=True, timeout=backend.timeout,
@@ -164,12 +163,19 @@ def native_listing(backend, image, offset, directory):
     (directory / "native-fls.stderr.bin").write_bytes(result.stderr)
     text = result.stdout.decode(_output_encoding(), errors="strict")
     (directory / "native-fls.txt").write_text(text, encoding="utf-8")
+    # Upstream fls is retained as a diagnostic, not as evidence that our helper
+    # selects an active FAT or recovers a retained chain correctly. In particular
+    # its older FAT implementation may reject or misread the active-second case.
+    exit_success_required = active_fat in (None, 0)
     record = dict(command=command, returncode=result.returncode,
+                  role="upstream_diagnostic", validates_enhanced_recovery=False,
+                  active_fat=active_fat, exit_success_required=exit_success_required,
                   elapsed_seconds=time.perf_counter() - started,
                   stdout_sha256=hashlib.sha256(result.stdout).hexdigest(),
                   stderr=result.stderr.decode(_output_encoding(), errors="replace"))
     save(directory / "native-fls.json", record)
-    require(result.returncode == 0, "Native TSK rejected independently generated FAT32 fixture")
+    if exit_success_required:
+        require(result.returncode == 0, "Native TSK rejected independently generated FAT32 fixture")
     return record
 
 
@@ -182,7 +188,7 @@ def check_case(directory, backend, *, offset=0, active_fat=None, resume=False):
     partitions = inspect_image(image)
     require(len(partitions) == 1 and partitions[0]["filesystem"] == "fat32"
             and partitions[0]["offset"] == offset, "FAT32 partition discovery differs")
-    listing = native_listing(backend, image, offset, directory)
+    listing = native_listing(backend, image, offset, directory, active_fat=active_fat)
     session = directory / "scan"
     report = scan(image, session, backend=backend, offset=offset)
     require(report["filesystem"] == "fat32", "Wrong filesystem in session")
@@ -196,6 +202,8 @@ def check_case(directory, backend, *, offset=0, active_fat=None, resume=False):
     exported = directory / "export"
     recovery = recover(session, exported, backend=backend)
     require(recovery["status"] == "completed", "Recovery operation did not complete")
+    require(recovery["exported_unverified_count"] == 8 and recovery["partial_count"] == 0,
+            "Expected eight complete exports that remain independently unverified")
 
     resumed = None
     if resume:
@@ -240,11 +248,10 @@ def check_case(directory, backend, *, offset=0, active_fat=None, resume=False):
         matches = actual.stat().st_size == target["size"] and digest(actual) == target["sha256"]
         expected = target["expectation"]
         require(matches == (expected == "match"), f"Content expectation failed: {path}")
-        if expected == "partial":
-            require(result["status"] == "partial" and result["actual_size"] == 512,
-                    "Retained-chain TSK limitation was not reported as 512/900 partial")
-        else:
-            require(result["status"] == "exported_unverified", "Export claims independently verified content")
+        require(result["status"] == "exported_unverified", "Export claims independently verified content")
+        if path.endswith("/retained-chain.txt"):
+            require(matches and result["actual_size"] == 900,
+                    "Retained-chain recovery did not preserve the complete 900-byte original")
         if path.endswith("/SHORT.TXT"):
             require(candidate["original_path"] is None
                     and candidate["path_evidence"] == "fat32_name_incomplete",
@@ -258,6 +265,10 @@ def check_case(directory, backend, *, offset=0, active_fat=None, resume=False):
                            expected_size=target["size"], actual_size=result["actual_size"],
                            content_match=matches, status=result["status"], sha256=digest(actual), passed=True))
     require(len(candidates) == len(targets), "Unexpected deleted candidates were produced")
+    require(len(candidates) == 8
+            and sum(c.get("content_match", False) for c in checks) == 6
+            and sum(t["expectation"] == "not_match" for t in manifest["files"]) == 2,
+            "Expected eight candidates with six exact matches and two negative controls")
     save(directory / "verification-manifest.json", {"schema_version": 1, "files": targets})
     verification = verify(exported, directory / "verification-manifest.json")
     save(directory / "verification.json", verification)
@@ -268,7 +279,9 @@ def check_case(directory, backend, *, offset=0, active_fat=None, resume=False):
                    active_fat=active_fat, candidate_count=len(candidates), checks=checks,
                    positive_targets=sum(t["expectation"] == "match" for t in manifest["files"]),
                    positive_content_matches=sum(c.get("content_match", False) for c in checks),
-                   negative_controls=sum(t["expectation"] in ("partial", "not_match") for t in manifest["files"]),
+                   negative_controls=sum(t["expectation"] == "not_match" for t in manifest["files"]),
+                   exported_unverified_count=recovery["exported_unverified_count"],
+                   partial_count=recovery["partial_count"],
                    metadata_traversal=traversal, warnings=report["warnings"],
                    resume_checked=resumed is not None, native_listing=listing,
                    elapsed_seconds=time.perf_counter() - started)
@@ -292,28 +305,18 @@ def main():
     summary = dict(passed=False, command=sys.argv, python=sys.version, source_hashes_before=sources(), cases=[],
                    runtime=runtime,
                    scope="Synthetic FAT32 metadata only; no physical-media or OS-deletion acceptance",
-                   limitations=["TSK 4.15 retained FAT chain yields only one cluster for a deleted file",
-                                "Cleared fragmented or reused data do not match originals",
-                                "Deleted 8.3 first character is unknown", "Nonfirst active FAT is rejected"])
+                   limitations=["Cleared fragmented or reused data do not match originals",
+                                "Deleted 8.3 first character is unknown",
+                                "Exports remain unverified until compared with independent originals"])
     try:
         backend = Tsk(args.tsk_bin.resolve(strict=True), timeout=args.timeout)
         summary["backend"] = dict(versions=backend.versions, executables=backend.executables,
                                   sha256={name: digest(path) for name, path in backend.executables.items()})
+        require(backend.versions.get("fat32-recovery") == FAT32_CAPABILITY,
+                "FAT32 acceptance requires helper capability " + FAT32_CAPABILITY)
         for name, options in (("mirrored", {"resume": True}), ("mbr-offset", {"offset": 128}),
-                              ("active-first", {"active_fat": 0})):
+                              ("active-first", {"active_fat": 0}), ("active-second", {"active_fat": 1})):
             summary["cases"].append(check_case(output / name, backend, **options))
-        create_fixture(output / "active-second", active_fat=1)
-        image = output / "active-second" / "fat32.img"
-        before = digest(image)
-        try:
-            scan(image, output / "must-not-exist", backend=backend)
-        except RecoveryError as exc:
-            require("活动 FAT" in str(exc), "Wrong active FAT rejection reason")
-            summary["active_second_rejected"] = str(exc)
-        else:
-            raise AssertionError("Nonfirst active FAT was accepted")
-        require(not (output / "must-not-exist").exists(), "Rejected source created scan output")
-        require(digest(image) == before, "Rejected image was changed")
         summary["runtime_after"] = runtime_evidence(args.installed_runtime, args.tsk_bin)
         summary["source_hashes_after"] = sources()
         require(summary["source_hashes_before"] == summary["source_hashes_after"], "Source changed during acceptance")
