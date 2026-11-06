@@ -38,3 +38,56 @@ jobs:
         with:
           name: tests-${{ matrix.os }}-${{ matrix.python }}
           path: test-results/
+  windows-package:
+    needs: unit
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -e ".[audit]"
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests-windows-latest-3.13
+          path: source-test-results/
+      - uses: actions/cache@v4
+        with:
+          path: artifacts/downloads/
+          key: windows-runtime-${{ hashFiles('tools/runtime-lock.json') }}
+      # A cache hit still goes through the locked length/SHA-256 verification.
+      - run: python -B tools/fetch_windows_runtime.py --cache artifacts/downloads
+      - name: Build portable ZIP with native I/O gate
+        shell: pwsh
+        run: |
+          python -B tools/build_windows_bundle.py --cache artifacts/downloads --output dist/ShiHui-ci-windows-x64 > package-build.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify package, recovery and native desktop with its own runtime
+        shell: pwsh
+        run: |
+          $sourceTests = Get-Content -Raw -LiteralPath source-test-results/tests.json | ConvertFrom-Json
+          if ($sourceTests.status -ne 'passed' -or $sourceTests.skipped.Count -ne 0 -or $sourceTests.tests_run -lt 1) {
+            throw 'The Windows source suite did not pass with zero skips.'
+          }
+          $packageBuild = Get-Content -Raw -LiteralPath package-build.json | ConvertFrom-Json
+          python -B tools/run_package_acceptance.py --archive $packageBuild.package --output package-results --expected-tests $sourceTests.tests_run --expected-sha256 $packageBuild.sha256 --full-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-package-validation
+          path: |
+            package-build.json
+            package-results/*.json
+            package-results/*.log
+            package-results/package-tests/
+            package-results/fat-extensions/**/summary.json
+            package-results/fat32-*/fat32-carving-acceptance.json
+            package-results/file-details-*/acceptance.json
+            package-results/file-details-*/*.png
+            package-results/*.jsonl
+            dist/ShiHui-ci-windows-x64.zip

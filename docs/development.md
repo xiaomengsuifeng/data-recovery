@@ -1,5 +1,15 @@
 # 拾回 0.3.0rc2 开发说明
 
+预览尺寸适配、完整名称复制、循环稳定性和 Windows 打包门禁见[预览与稳定性交付记录](milestones/33-preview-stability-delivery.md)。`tools/run_desktop_soak.py` 在同一 Windows 进程中反复载入、选择、预览、取消和清空；`tools/run_package_acceptance.py` 从新 ZIP 解压独立副本后运行自己的 Python/Qt、严格套件及 PE 依赖检查。GitHub Actions 的 `windows-package` job 依赖源码回归通过，并调用同一打包验收入口；本地结果不代表远端 job 已执行。
+
+2026-10-29 的部分结果批量选择、收窄搜索、紧凑只读行号表、目录排序缓存共享和后台图片解码见 [本轮优化与重打包](milestones/32-desktop-optimization-package.md)。新增 `benchmark_incremental_filter.py`、`benchmark_preview_image.py`、`benchmark_desktop_memory.py` 分别记录完整交互、实际图片渲染和 Windows 整进程内存的前后对照。
+
+空闲空间位图遍历和结果页批量更新的实现、前后基准与源码验收见 [2026-10-28 优化记录](milestones/29-bitmap-and-result-optimization.md)。对应工具为 `tools/benchmark_free_runs.py` 和 `tools/benchmark_result_updates.py`。
+
+后续的大列表后台整理、搜索合并及 JPEG 内存优化见 [列表响应与 JPEG 内存记录](milestones/30-result-responsiveness-and-jpeg-memory.md)，对应基准入口为 `tools/benchmark_desktop_responsiveness.py` 和 `tools/benchmark_jpeg_memory.py`。
+
+当前桌面使用 `result_proxy.py` 批量计算固定排序模式的行号映射，原 `CandidateFilter` 保留一般 Qt 配置支持。初始筛选、排序、对象生命周期和新版搜索阈值的实现与验证集中见 [结果映射优化](milestones/31-result-mapping-optimization.md)。当前版本的端到端结果列表对比使用 `benchmark_desktop_responsiveness.py`；`benchmark_result_updates.py` 对应第 29 轮冻结的同步载入版本，不适用于后续后台载入流程。
+
 2026-10-28 的 FAT12/16、FAT32 备用引导和 PNG 两片段开发入口、边界及真实引擎命令集中见 [FAT 扩展记录](milestones/27-fat-extensions.md)。新增 CLI `scan --reassemble-png` 会同时启用 PNG 深扫；会话保存该选项，续扫不得变更。包内 `validation/run_fat_extensions_acceptance.py --installed-runtime` 验收实际随包模块及工具。
 
 核心支持 NTFS / 标准 exFAT / FAT12 / FAT16 / FAT32 镜像及 Windows 卷入口，桌面采用 PySide6 / Qt Widgets，元数据读取由独立 TSK 4.15.0 进程提供；FAT32 辅助进程复用同一文件系统句柄，避免逐目录重建孤立记录缓存。FAT32 支持元数据恢复及镜像内容深扫；[元数据实现及合成负例](milestones/22-fat32-recovery.md)、[实盘与此前包证据](milestones/23-fat32-usb-portable-package.md)、[镜像内容深扫](milestones/24-fat32-image-content-recovery.md)分别记录。JPEG 解析、只读采集、FAT32 分配位图和进度记录使用 Python 标准库，无新增核心依赖；桌面增加 PySide6-Essentials。自己的代码采用 MIT，第三方组件单独按其许可使用，见[第三方声明](../THIRD_PARTY_NOTICES.md)。
@@ -15,6 +25,24 @@ PYTHONPATH=src .venv/bin/python -B -m recovery_desktop --tsk-bin /absolute/path/
 ```
 
 Windows 开发环境使用 `.venv\Scripts\python.exe`。便携包用户直接运行 `Start-ShiHui.cmd`，无需以上步骤。`RECOVERY_TSK_BIN` 可指定工具目录；打包启动器自动设置它。
+
+循环稳定性验收在原生 Windows Qt 平台运行，不访问真实设备。工具单独记录 8 秒可见窗口初始化，再执行预热轮次和测量轮次；同时检查全部工作阶段的资源上限、清空后的持续增长和 Worker 零残留。采样逐轮落到同名 `.cycles.jsonl`，避免测量对象长期持有内存；最终 JSON 校验并包含完整采样。两份证据都必须使用新路径。示例的 100 轮均使用同一个进程：
+
+```powershell
+.\.venv\Scripts\python.exe -B tools/run_desktop_soak.py --count 100000 --cycles 100 --warmup 3 --output artifacts/desktop-soak-new.json
+```
+
+包模式用待验收包的 `runtime\python.exe` 执行上述工具，并增加 `--package <已解压包目录>`。报告区分初始化、每轮资源样本和进程生命周期峰值；只有达到记录的增长条件或资源预算才判失败，有限轮数通过不证明不存在任意微小或长期泄漏。
+
+完整打包门禁使用构建报告中的 ZIP 和 SHA-256，以及同一次源码严格回归的测试数。先安装项目的 `audit` extra；所有输出路径必须尚不存在：
+
+```powershell
+$sourceGate = Get-Content -Raw -LiteralPath artifacts/source-new/tests.json | ConvertFrom-Json
+$bundleGate = Get-Content -Raw -LiteralPath artifacts/build-new.json | ConvertFrom-Json
+.\.venv\Scripts\python.exe -B tools/run_package_acceptance.py --archive $bundleGate.package --output artifacts/package-new --expected-tests $sourceGate.tests_run --expected-sha256 $bundleGate.sha256
+```
+
+验收运行期间冻结 `src/`、`tools/` 和 `tests/`。工具使用仓库的测试与夹具，应用和 Qt 来自新解压包；Windows 严格套件需要能创建测试符号链接的权限，权限不足时保留失败或跳过状态，不自动修改系统配置。包启动检查、测试和 PE 审计全部成功、包前后摘要不变，才写入 `status=passed`。CI 的测试 ZIP 作为 Actions 产物保存，不自动发布 GitHub Release。
 
 Windows FAT32 完整扫描优先使用与 `fls.exe` 同目录、版本一致的 `fat32-scan.exe`。新便携包自带此程序；独立开发环境的构建方法和协议见仓库中的 `tools/native/README.md`，包内副本位于 `native/README.md`。增强程序通过 `fat32-recovery-v3` 能力协商，也用于 FAT32 预览与内容导出，支持残留簇链、活动 FAT1 和最大 512 KiB 簇。没有增强程序时普通旧布局保留原工具路径，特殊布局在创建扫描目录前拒绝。能力标识纳入后端身份，不同引擎的扫描记录不能混用；升级后应重新扫描，原记录仍可用对应旧包处理。NTFS/exFAT/FAT12/16 不使用此程序。[增强范围和独立门禁](milestones/26-fat32-enhanced-recovery.md)
 
@@ -122,7 +150,7 @@ PNG 以 1 MiB 块搜索、64 KiB 块校验，支持跨读取块边界的签名�
 QT_QPA_PLATFORM=offscreen .venv/bin/python -B tools/run_desktop_demo.py --output artifacts/desktop-new --tsk-bin /path/to/tsk/bin
 ```
 
-覆盖入口需要 `[desktop,test]` 开发依赖，输出每项测试/子用例、日志、JSON 和可浏览的 HTML；新目录不会覆盖之前证据。完整套件包含四阶段验收、Windows 兼容、PNG/JPEG、旧日志、片段、采集/扫描续接、异常处理及界面回归。当前用例数量、覆盖率、续扫占用基准及权限跳过见[续扫优化验收](milestones/16-resume-lock-optimization.md)，断点快照基准见[快照优化](milestones/15-checkpoint-snapshot-optimization.md)，候选表和 JPEG 去重基准见[此前优化](milestones/14-candidate-memory-and-jpeg-optimization.md)，逐功能检查及参数见[测试矩阵](test-matrix.md)。自动套件与实际 VHD 删除实验分别保存证据。`run_desktop_demo.py` 操作实际 Qt 窗口和工作线程，输出截图、扫描/恢复/校验报告；离屏渲染适用于开发 CI，不等于 Windows 原生窗口或真实磁盘测试。
+覆盖入口需要 `[desktop,test]` 开发依赖，输出每项测试/子用例、日志、JSON 和可浏览的 HTML；新目录不会覆盖之前证据。完整套件包含四阶段验收、Windows 兼容、PNG/JPEG、旧日志、片段、采集/扫描续接、异常处理及界面回归。当前用例数量与覆盖率见[预览与稳定性交付记录](milestones/33-preview-stability-delivery.md)；历史续扫占用基准及权限跳过见[续扫优化验收](milestones/16-resume-lock-optimization.md)，断点快照基准见[快照优化](milestones/15-checkpoint-snapshot-optimization.md)，候选表和 JPEG 去重基准见[此前优化](milestones/14-candidate-memory-and-jpeg-optimization.md)，逐功能检查及参数见[测试矩阵](test-matrix.md)。自动套件与实际 VHD 删除实验分别保存证据。`run_desktop_demo.py` 操作实际 Qt 窗口和工作线程，输出截图、扫描/恢复/校验报告；离屏渲染适用于开发 CI，不等于 Windows 原生窗口或真实磁盘测试。
 
 `tools/run_desktop_acceptance.py` 对独立原件清单和 NTFS / exFAT 镜像执行完整原生窗口验收，通过 `--scale 1 / 1.25 / 1.5 / 2` 分别启动不同缩放的 Qt 进程；不改系统设置。当前源码入口在测试进程中关闭原生 DPI 倍乘，再设置指定比例，并断言实际像素比，避免系统已为 150% 时再次相乘。报告记录 `scale_mode: fixed_test_process_dpr`；真实跨屏切换仍需单独验收。它检查窗口范围、按钮可达、文本/图片预览、恢复内容与原路径、会话重开和取消后的状态。便携包用 `--installed-runtime` 保证测试包内模块；既有包的旧脚本仍保留原行为。[执行方法](milestones/10-software-completion.md)
 
@@ -141,7 +169,7 @@ New-Item -ItemType Directory -Force .\artifacts
 
 该入口运行全部单元测试、TSK 启动检查、Windows PowerShell 5.1 语法检查、只读卷枚举，以及 NIST 镜像桌面演示；不创建测试卷或触发 UAC。`--qt-platform windows` 会短暂显示原生窗口，默认 `offscreen`。没有缓存时会下载并校验固定 NIST 样本，解压需要约 1 GiB 空间。输出中的 `tests.json` 逐项记录跳过原因，`validation.json` 汇总步骤结果，`desktop/` 保存截图和恢复证据。失败或超时返回非零退出码，已有输出不会覆盖。
 
-普通用户运行时，符号链接用例可能因权限不足而跳过；2026-09-21 的管理员套件为 359 项，全部通过且无跳过，不代表新增用例也已在管理员环境执行。覆盖入口 `run_automated_tests.py --require-no-skips` 可要求无跳过验收。统一入口中的 `windows_image_workflow_verified` 仅表示镜像流程，`full_windows_acceptance_verified` 保持为 `false`。实际 VHD 实验的组合场景仍为 `incomplete`，不能用自动测试通过覆盖该结果。[当前源码记录与边界](milestones/16-resume-lock-optimization.md)
+普通用户运行时，符号链接用例可能因权限不足而跳过；2026-09-21 的管理员套件为 359 项，全部通过且无跳过，不代表新增用例也已在管理员环境执行。覆盖入口 `run_automated_tests.py --require-no-skips` 可要求无跳过验收。统一入口中的 `windows_image_workflow_verified` 仅表示镜像流程，`full_windows_acceptance_verified` 保持为 `false`。实际 VHD 实验的组合场景仍为 `incomplete`，不能用自动测试通过覆盖该结果。[该阶段源码记录与边界](milestones/16-resume-lock-optimization.md)
 
 演示使用 NIST DFR-01 镜像，导出 4,296 字节的 `Bunda.txt`，与文档指定的删除后磁盘区域核对。这不是独立删除前原件，也不是普遍恢复率证据。[样本说明](../tests/integration/fixture-source.md)
 
@@ -151,13 +179,29 @@ New-Item -ItemType Directory -Force .\artifacts
 
 ## 构建 Windows 便携包
 
+构建后可用统一入口执行全部发布软件检查（需 Windows 开发环境的 `[audit]` 依赖）：
+
+```powershell
+$zip = 'dist/ShiHui-local-windows-x64.zip'
+$sourceTests = Get-Content -Raw test-results/tests.json | ConvertFrom-Json
+if ($sourceTests.status -ne 'passed' -or $sourceTests.skipped.Count -ne 0) { throw 'Source suite must pass without skips' }
+$sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+.venv/Scripts/python.exe -B tools/run_package_acceptance.py --archive $zip --output artifacts/release-new --expected-tests $sourceTests.tests_run --expected-sha256 $sha --full-release
+```
+
+`--full-release` 先完成新解压包的完整性、严格测试和 PE 审计，再用包内 Python/Qt/TSK 执行 FAT12/16 十组布局、FAT32 备用引导及 PNG 重组、三组 FAT32 四格式内容恢复、10 万条候选 × 100 轮原生窗口稳定性，以及四档缩放的名称路径详情交互。各步骤保存退出码、日志、报告摘要；缺失/损坏报告、跳过用例、内容或源摘要不符、资源门槛失败均不能通过。输出保留合成镜像及原件以便复核，需要数 GiB 空间；不访问真实介质。不要在验收过程中修改源码、测试或工具。
+
+入口默认每阶段最多 1,200 秒，超时会回收本阶段子进程并失败；已有输出不覆盖。省略该参数仅执行基础包检查，不能称为完整发布软件验收。CI 同样使用完整入口，上传轻量报告、日志和界面截图，不上传临时合成镜像。远端未实际执行时，不能用本地结果代替远端 CI 状态。
+
 当前完整包在 Windows 上构建，需要已安装 Visual Studio C++ Build Tools（x86/x64 工具）和 Windows SDK。构建器以现有 x86 TSK 静态库及官方头文件编译 FAT32 辅助进程；本轮实测 MSVC 19.44、SDK 10.0.26100。Python/Qt 仍使用锁定的 Windows 归档，不能把主机的虚拟环境复制进去。编译器版本与摘要会记录，但未锁定唯一工具链；同字节复现只对已经验证的工具链成立。
+
+下面使用开发构建示例名；已验收交付的完整包名见[桌面指南](desktop-guide.md#启动)。
 
 ```powershell
 .\.venv\Scripts\python.exe tools\fetch_windows_runtime.py
-.\.venv\Scripts\python.exe -B tools\build_windows_bundle.py --output dist\ShiHui-0.3.0rc2-fat32-enhanced-r5-20261027-windows-x64
-.\.venv\Scripts\python.exe tools\audit_windows_pe.py dist\ShiHui-0.3.0rc2-fat32-enhanced-r5-20261027-windows-x64 --output artifacts\windows-pe-audit.json
-.\dist\ShiHui-0.3.0rc2-fat32-enhanced-r5-20261027-windows-x64\runtime\python.exe -B .\dist\ShiHui-0.3.0rc2-fat32-enhanced-r5-20261027-windows-x64\check_package.py
+.\.venv\Scripts\python.exe -B tools\build_windows_bundle.py --output dist\ShiHui-local-windows-x64
+.\.venv\Scripts\python.exe tools\audit_windows_pe.py dist\ShiHui-local-windows-x64 --output artifacts\windows-pe-audit.json
+.\dist\ShiHui-local-windows-x64\runtime\python.exe -B .\dist\ShiHui-local-windows-x64\check_package.py
 ```
 
 `tools/runtime-lock.json` 记录版本、来源、长度、SHA-256、选用模块和对应源码。下载器只下载构建依赖，软件恢复过程中不联网。错误归档或 `.incomplete` 文件会保留并报错，检查后移走该文件再重试。
@@ -176,6 +220,6 @@ New-Item -ItemType Directory -Force .\artifacts
 
 上一轮本地包 `ShiHui-0.2.0-volume-validation-windows-x64` 包含直接卷验收脚本、Python 辅助工具和重新挂载盘符修复。包内 398 个文件清单及 147 个 PE 检查通过，实际包内 Qt/TSK 完成清空回收站阶段的只读虚拟卷验收。该轮 221 项管理员测试无失败、无跳过。[历史验收及包摘要](milestones/09-live-volume-validation.md)
 
-此前候选包为 `ShiHui-0.3.0rc2-windows-x64`，包含 exFAT、JPEG 内容扫描与有界重组、只读采集及扫描续接，并修复坏区零填充短写和损坏断点的处理。359 项管理员测试全部通过，无失败或跳过。包内运行时与发布 ZIP 的最终校验另存到验收材料，不修改已生成的包。rc1 未完成扫描的断点仍需原版本继续，或在 rc2 重新扫描；已完成扫描记录不受此版本限制。2026-10-24 重打包为 `ShiHui-0.3.0rc2-optimized-20261024-windows-x64`，纳入后续源码优化，版本和断点格式保持不变。新包实际验收记录独立保存，不沿用此前管理员测试结果；尚未发布新的 GitHub Release。[重打包及验收](milestones/17-optimized-portable-package.md) · [包交付状态](milestones/12-automated-coverage.md) · [当前源码优化](milestones/16-resume-lock-optimization.md)
+此前候选包为 `ShiHui-0.3.0rc2-windows-x64`，包含 exFAT、JPEG 内容扫描与有界重组、只读采集及扫描续接，并修复坏区零填充短写和损坏断点的处理。359 项管理员测试全部通过，无失败或跳过。包内运行时与发布 ZIP 的最终校验另存到验收材料，不修改已生成的包。rc1 未完成扫描的断点仍需原版本继续，或在 rc2 重新扫描；已完成扫描记录不受此版本限制。2026-10-24 重打包为 `ShiHui-0.3.0rc2-optimized-20261024-windows-x64`，纳入后续源码优化，版本和断点格式保持不变。新包实际验收记录独立保存，不沿用此前管理员测试结果；尚未发布新的 GitHub Release。[重打包及验收](milestones/17-optimized-portable-package.md) · [包交付状态](milestones/12-automated-coverage.md) · [该阶段源码优化](milestones/16-resume-lock-optimization.md)
 
 DOCX/XLSX 增强另打为 `ShiHui-0.3.0rc2-office-20261024-windows-x64`，保留 optimized 包不变。独立 Office 验收工具一并放入 `validation/`，包内运行时验收、摘要及提交关联记录见 [Office 增强包交付](milestones/19-office-portable-package.md)。

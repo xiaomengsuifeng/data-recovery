@@ -6,7 +6,17 @@
 
 ## Windows 使用
 
-2026-10-28 软件收尾补齐扫描前的名称/原路径和文件类型输入。条件只筛选本次查找结果，底层仍扫描完整范围，完成后可清除或更改。当前产品范围、严格测试和新包验收入口见 [软件收尾记录](docs/milestones/28-software-closure.md)。
+当前包的完整名称、启动方式和验收入口统一维护在[桌面指南](docs/desktop-guide.md#启动)。2026-11-06 兼容性版本增加可滚动的完整名称与路径详情，改进缓存释放兼容性，并将严格包测试、真实引擎合成恢复和原生窗口稳定性串成统一软件验收；实现与证据边界见[本轮交付记录](docs/milestones/34-compatibility-and-release-checks.md)。
+
+此前完成筛选后的批量选择、增量搜索、后台图片解码和进程内存优化；10 万条结果中选择 99% 可见项约由 398 ms 降至 46 ms。当前包包含第 29–32 轮优化，性能取舍和历史包验收见 [此前优化与打包记录](docs/milestones/32-desktop-optimization-package.md)。
+
+2026-10-28 后续源码优化空闲空间位图遍历、扫描完成后的筛选更新和大列表全选；基准、回归及与现有便携包的区别见 [本轮优化记录](docs/milestones/29-bitmap-and-result-optimization.md)。
+
+同日继续优化候选列表后台整理、连续输入搜索和 JPEG 提取内存，详情见 [列表响应与 JPEG 内存优化](docs/milestones/30-result-responsiveness-and-jpeg-memory.md)。
+
+最新源码将结果筛选和排序改为批量行号映射，初始条件在后台排序前生效，并缩短大列表搜索等待、中等列表立即搜索。[实现与验收记录](docs/milestones/31-result-mapping-optimization.md)
+
+2026-10-28 软件收尾补齐扫描前的名称/原路径和文件类型输入。条件只筛选本次查找结果，底层仍扫描完整范围，完成后可清除或更改。该阶段产品范围、严格测试和包验收见 [软件收尾记录](docs/milestones/28-software-closure.md)。
 
 2026-10-28 补充 FAT12/16 元数据及镜像内容恢复、FAT32 主引导损坏时的只读备份解释、PNG 两片段有界重组。新能力的范围与独立验收见 [FAT 扩展说明](docs/milestones/27-fat-extensions.md)。
 
@@ -16,9 +26,9 @@
 
 2026-10-26 新增 FAT32 元数据恢复，覆盖删除文件、删除目录、中文长文件名、预览导出和镜像续扫。专用 FAT32 USB 完整搜索后，12 个独立删除样本内容均匹配原件，11 个长名原路径匹配，1 个短名首字符保持未知。该日期的包不含 FAT32 内容深扫。实现与合成负例见 [FAT32 元数据源码验收](docs/milestones/22-fat32-recovery.md)，实盘及包证据见 [此前交付记录](docs/milestones/23-fat32-usb-portable-package.md)。
 
-本次便携包为 `ShiHui-0.3.0rc2-software-closure-20261028-windows-x64.zip`。完整解压后双击 `Start-ShiHui.cmd`，包内自带 Python、Qt 和 TSK。直接读取设备需要管理员权限，软件、工作目录和输出需位于另一块物理磁盘。软件版本仍为 `0.3.0rc2`，旧包保持不变。实际验收状态与摘要保存在 ZIP 旁的 `.validation.json` 和 `.sha256` 文件中。[本次包说明](docs/milestones/28-software-closure.md) · [此前 FAT32 实盘验收](docs/milestones/23-fat32-usb-portable-package.md)
+按[桌面指南中的当前包名](docs/desktop-guide.md#启动)完整解压后双击 `Start-ShiHui.cmd`，包内自带 Python、Qt 和 TSK。直接读取设备需要管理员权限，软件、工作目录和输出需位于另一块物理磁盘。软件版本仍为 `0.3.0rc2`，旧包保持不变。实际验收状态与摘要保存在 ZIP 旁同名的 `.validation.md`、`.validation.json` 和 `.sha256` 文件中。[本次包说明](docs/milestones/33-preview-stability-delivery.md) · [此前 FAT32 实盘验收](docs/milestones/23-fat32-usb-portable-package.md)
 
-此前 rc2 扩展自动测试，修复坏区零填充短写和损坏扫描断点的错误处理。当前新增经所有者明确允许清空的专用 USB 实盘验收入口，设备身份、独立原件与结果分别留证。0.3.0rc2 为本地交付，尚未上传 GitHub Release；历史 0.2.0 包不含这些更新。GitHub 自动生成的 “Source code” 压缩包仅包含项目源码。
+此前 rc2 扩展自动测试，修复坏区零填充短写和损坏扫描断点的错误处理。已包含经所有者明确允许清空的专用 USB 实盘验收入口，设备身份、独立原件与结果分别留证。0.3.0rc2 为本地交付，尚未上传 GitHub Release；历史 0.2.0 包不含这些更新。GitHub 自动生成的 “Source code” 压缩包仅包含项目源码。
 
 DOCX/XLSX 内容扫描可在名称记录丢失时查找仍完整、连续的普通 Office 文档；加密、宏和碎片文档不在本轮范围内。此前 optimized 包不含此能力，office 和后续 USB 包包含此能力。[Office 内容扫描与验收](docs/milestones/18-office-content-recovery.md)
 
@@ -52,7 +62,7 @@ PYTHONPATH=src .venv/bin/python -B -m recovery_desktop --tsk-bin /path/to/tsk/bi
 
 [开发命令、报告格式、可复现演示和 Windows 打包](docs/development.md)。Windows 包由固定上游归档离线组装，并在 Windows C++ 构建环境编译 FAT32 辅助进程；`tools/runtime-lock.json` 锁定下载地址、长度、SHA-256 和实际选用模块。包内附有对应开源组件源码、许可和辅助程序构建记录。
 
-当前源码减少候选表内存与排序开销，修复大文件大小混排，加速 JPEG 候选去重，降低断点快照复制开销，并修复并发续扫时旧断点覆盖新进度的问题；结果见[候选表与 JPEG 优化](docs/milestones/14-candidate-memory-and-jpeg-optimization.md)、[快照优化](docs/milestones/15-checkpoint-snapshot-optimization.md)及[最新续扫验收](docs/milestones/16-resume-lock-optimization.md)。此前 rc2 管理员自动测试 359 项全部通过，包含 1,710 个参数子用例，详见[包版本验收](docs/milestones/12-automated-coverage.md)。真实 Windows exFAT 删除实验的内容、文件名和目录匹配均为 26/26；JPEG 碎片另用独立原件核验。原生窗口验收覆盖 100%、125%、150%、200% 缩放。NIST 历史样本的参考摘要来自删除后指定磁盘区域，[证据边界单独记录](tests/integration/fixture-source.md)。
+当前源码减少候选表内存与排序开销，修复大文件大小混排，加速 JPEG 候选去重，降低断点快照复制开销，并修复并发续扫时旧断点覆盖新进度的问题；结果见[候选表与 JPEG 优化](docs/milestones/14-candidate-memory-and-jpeg-optimization.md)、[快照优化](docs/milestones/15-checkpoint-snapshot-optimization.md)及[历史续扫验收](docs/milestones/16-resume-lock-optimization.md)。此前 rc2 管理员自动测试 359 项全部通过，包含 1,710 个参数子用例，详见[包版本验收](docs/milestones/12-automated-coverage.md)。真实 Windows exFAT 删除实验的内容、文件名和目录匹配均为 26/26；JPEG 碎片另用独立原件核验。原生窗口验收覆盖 100%、125%、150%、200% 缩放。NIST 历史样本的参考摘要来自删除后指定磁盘区域，[证据边界单独记录](tests/integration/fixture-source.md)。
 
 隔离样本已保存 9 个删除前原件并生成四阶段镜像。同时启用 PNG 和旧日志扫描后，阶段内容匹配为 0/0、4/4、2/4、6/8，原路径匹配为 0、4、2、6。另导出 1 份文字片段，不计入完整恢复；仍有 2 个 TXT 未完整恢复，整轮保持 `incomplete`。另一独立生成的同类 Windows 样本得到相同计数。[使用方法](docs/windows-testing.md) · [验收报告](docs/milestones/07-ntfs-log-recovery.md)
 
@@ -83,7 +93,7 @@ PYTHONPATH=src .venv/bin/python -B -m recovery_desktop --tsk-bin /path/to/tsk/bi
 - [公平对照测试方案](docs/research/benchmark-plan.md)
 - [历史 0.1 原型验收](docs/milestones/01-ntfs-prototype.md)
 
-研究核查日期为 2026-09-12，当前源码说明更新于 2026-10-28。尚未完成竞品实测，不宣称恢复率领先。当前价值是免费导出、清楚的本地流程、可审计的结果与开源实现；算法优势要通过独立样本验证。
+研究核查日期为 2026-09-12，当前源码说明更新于 2026-10-29。尚未完成竞品实测，不宣称恢复率领先。当前价值是免费导出、清楚的本地流程、可审计的结果与开源实现；算法优势要通过独立样本验证。
 
 ## 开源许可与参与
 

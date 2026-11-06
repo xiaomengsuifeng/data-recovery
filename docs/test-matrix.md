@@ -1,5 +1,11 @@
 # 自动测试与覆盖矩阵
 
+本轮增加预览宽窄往返、DPR、长名称完整复制与资源释放回归，以及包完整性、运行时来源、错误退出和循环资源门槛测试。源码全套、同一进程 10 万候选循环、新包独立运行时与四档原生界面的最终计数和证据见[预览与稳定性交付记录](milestones/33-preview-stability-delivery.md)及本轮 ZIP 旁的外置报告。以下 R2 和更早轮次的计数属于历史结果。
+
+2026-10-29 R2 管理员严格回归为 **901/901 项通过、5,961 个参数子用例、零失败/错误/跳过**，行覆盖 93.41%、分支覆盖 86.84%。新增 `test_incremental_filter.py`、`test_preview_image.py`、`test_desktop_preview_worker.py`，扩展候选准备与可见结果选择回归，并补齐 QtTest 打包门禁。基准、取消/失败路径、新包独立运行时与原生验收入口见 [优化与重打包记录](milestones/32-desktop-optimization-package.md)；包内测试状态以新 ZIP 旁外置报告为准。
+
+2026-10-28 新增 `test_result_proxy.py` 和基准独立排序参考测试，并扩展 `test_desktop_responsiveness.py`：覆盖纯数据后台映射、初始筛选、Qt 连续排序/筛选差分、精确大整数与 UTF-16、持久索引、预览身份、来源销毁、取消和失败保留旧会话。搜索即时/等待阈值、清空恢复全量及隐藏勾选也纳入回归。最终套件计数、三轮性能与原生窗口证据见 [结果列表映射与搜索优化](milestones/31-result-mapping-optimization.md)。
+
 2026-10-28 软件收尾新增 `test_initial_filters.py`：扫描前名称/路径和类型组合、Unicode、空/无匹配、条件捕获、失败/取消重试、旧记录与续扫隔离，共 12 项测试。本轮严格无跳过回归、包内运行时、真实引擎与四档缩放的独立证据见 [软件收尾记录](milestones/28-software-closure.md)及新 ZIP 旁的验收报告；此前受符号链接权限限制的结果保留为历史记录。
 
 2026-10-28 新增 `test_legacy_fat.py`、`test_fat32_boot_backup.py`、`test_png_fragments.py`，并扩展 CLI、桌面选项和真实 helper 门禁。FAT12/16 的十种布局、四类内容及 FAT32 备份引导/PNG 重组联合场景由 `run_fat_extensions_acceptance.py` 独立验收；计数、来源和环境限制见 [FAT 扩展记录](milestones/27-fat-extensions.md)及 ZIP 外置报告。
@@ -60,13 +66,16 @@ FAT32 镜像内容深扫补充 FAT 分配位图、四种格式组合、JPEG 有�
 | PNG | 签名跨块、CRC、块顺序/尺寸、截断、已分配空间拒绝、读取与候选预算、内容变化、预览导出复核 | `test_carving.py` |
 | DOCX/XLSX 内容扫描 | ZIP/OPC 与 XML 校验、CRC/解压限制、伪造和截断归档、跨块签名、已分配区拒绝、候选预算、取消续扫、旧断点兼容、预览导出与短写 | `test_ooxml.py`、`test_office.py` |
 | Office CLI/界面 | 默认关闭、选项传递、设备模式清除、忙碌/失败/取消状态、控件可达、文档分类及未知名称提示 | `test_extended_cli.py`、`test_office_ui.py` |
-| 分配位图优化 | 全部单字节位图与尾簇、跨块范围、均匀/稀疏/混合位图、逐位参照、填充和截断、取消 | `test_bitmap.py` |
+| 分配位图优化 | 全部单字节尾簇及 65,536 种双字节组合、跨块范围、均匀/稀疏/混合位图、独立逐簇参照、填充/额外字节和截断、开始前及途中取消 | `test_bitmap.py`、`test_free_runs.py` |
 | 扫描结果发布 | JSON 写入中断、fsync/发布失败后续扫、保留已有结果、最终进度写失败仍能重开 | `test_scan_publication.py` |
 | 导出路径冲突 | 文件与目录同名、两种顺序、大小写、多层路径、生成后缀碰撞、路径规划取消 | `test_recovery_paths.py` |
 | 大列表与会话状态 | Unicode 各列双向排序与 Qt 差分、大小跨整数边界、排序配置回退、显示/筛选一致性、增量选择、隐藏已选项、替换/清空/重载、失败重置保留状态、输入副本、无效索引、损坏会话、空预览 | `test_candidate_model.py`、`test_desktop_ui.py` |
+| 结果页批量更新 | 扫描完成一次应用条件、手动输入信号恢复、打开记录清空旧条件、加载失败保留状态、全可见选择快路、部分可见保留隐藏选择、空结果与无匹配 | `test_desktop_result_updates.py` |
+| 后台整理与输入合并 | 纯数据后台准备、GUI 线程原子提交、阶段进度、准备失败、扫描到整理移交、整理中/结果排队后/移交时取消、关闭窗口、旧会话与选择保留、连续输入合并、Enter/类型/清空/选择/预览立即应用条件 | `test_candidate_preparation.py`、`test_desktop_responsiveness.py` |
 | JPEG | 基线/渐进标记、量化和 Huffman 表、采样/尺寸、扫描头、熵数据、重启标记、逐前缀截断、512 次固定种子变异 | `test_jpeg.py`、`test_jpeg_boundaries.py` |
 | JPEG 碎片 | 顺序多段及邻近两段、有效尾部歧义拒绝、越界/重叠描述、分配变化、摘要变化、候选/签名/读取预算 | `test_jpeg.py`、`test_jpeg_boundaries.py` |
 | JPEG 去重与续扫 | 跨块签名、重复偏移不重复验证、相同内容不同位置、失败签名计数和预算、非法断点、取消后重建索引及候选上限 | `test_jpeg_scan_index.py` |
+| JPEG 摘要内存 | bytes/bytearray 与 EOI 后缀、原缓冲区有界摘要、成功/异常后视图释放、损坏拒绝、真实连续/碎片提取、分配与摘要变化拒绝 | `test_jpeg_memory.py` |
 | 只读采集 | 文件/卷/整盘身份、扇区和块大小、超时/短读/坏扇区、先正常区再细分重试、零填充、短写循环、满盘、取消、断点和重复续采 | `test_acquisition.py`、`test_acquisition_boundaries.py`、`test_runtime_boundaries.py` |
 | 采集状态保护 | 范围覆盖与上限、非法字段、源更换、目标篡改、good 区域摘要、锁、原子进度、失败后保留 pending 状态 | `test_acquisition.py`、`test_acquisition_boundaries.py` |
 | 扫描断点 | 元数据目录队列、PNG/JPEG 块游标、完成阶段复用、版本/源/TSK/选项不符、损坏或过大 JSON、非法阶段、并发锁、fsync/替换失败 | `test_scan_resume.py`、`test_resume_boundaries.py`、`test_cli_boundaries.py` |
@@ -84,6 +93,8 @@ FAT32 镜像内容深扫补充 FAT 分配位图、四种格式组合、JPEG 有�
 | 文件系统变更保护 | NTFS/exFAT/FAT32 之间切换、缺失/非法类型、恢复和预览提前拒绝、采集续接不读源且不改镜像/断点 | `test_volume_reformat.py` |
 
 ## 真实引擎、窗口与便携包
+
+新增的 `test_runtime_cache.py` 与 `test_desktop_cache_release.py` 检查公开 C API、缺少入口及非 CPython 的降级、成功替换大结果触发和取消/失败不触发。`test_file_details.py` 覆盖长 Unicode 名称路径、未知原路径、无选择、切换/关闭、键盘滚动及原文复制。`test_release_checks.py` 和 `test_package_acceptance.py` 覆盖统一发布检查的缺失/损坏报告、短测冒充完整测量、恢复负例、运行时混用和超时回收。完整入口为 `run_package_acceptance.py --full-release`；[参数与阶段](development.md#构建-windows-便携包)及[本轮证据](milestones/34-compatibility-and-release-checks.md)单独维护。
 
 这些检查使用独立保存的合成原件和冻结镜像，不能被上面的故障注入替代。原件清单只提供给验证器，不给恢复引擎。镜像样本生成方法见 [Windows 验收说明](windows-testing.md)。
 
@@ -109,4 +120,4 @@ GitHub Actions 配置 Linux/Windows × Python 3.11/3.13 的矩阵，并上传每
 
 真实故障盘的超时、掉电/物理拔盘、SSD TRIM 后残留、不同控制器和存储拓扑、真实 UAC 安全桌面取消、跨显示器 DPI 动态切换无法由当前文件样本证明。专用物理 USB 的直接删除恢复实验见 [实盘记录](milestones/20-physical-usb-validation.md)，不替代这些场景。不支持的文件系统、加密解密和任意格式碎片恢复仍以[桌面说明](desktop-guide.md)的范围为准。
 
-代码遗漏行/分支、以上环境缺口和无法完整恢复的样本分别保留在覆盖报告、本文和阶段验证报告中。测试全绿不表示这些缺口已消失。[当前续扫优化与回归结果](milestones/16-resume-lock-optimization.md) · [断点快照基准](milestones/15-checkpoint-snapshot-optimization.md) · [候选表和 JPEG 基准](milestones/14-candidate-memory-and-jpeg-optimization.md) · [此前 rc2 便携包验收](milestones/12-automated-coverage.md)
+代码遗漏行/分支、以上环境缺口和无法完整恢复的样本分别保留在覆盖报告、本文和阶段验证报告中。测试全绿不表示这些缺口已消失。[历史续扫优化与回归结果](milestones/16-resume-lock-optimization.md) · [断点快照基准](milestones/15-checkpoint-snapshot-optimization.md) · [候选表和 JPEG 基准](milestones/14-candidate-memory-and-jpeg-optimization.md) · [此前 rc2 便携包验收](milestones/12-automated-coverage.md)

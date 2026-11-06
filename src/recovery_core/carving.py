@@ -102,6 +102,24 @@ def allocation_bitmap(image: Path, offset: int, sector_size: int, volume: Geomet
     return bitmap[:required]
 
 
+def _byte_free_spans(value: int) -> tuple[tuple[int, int], ...]:
+    """Half-open free-bit intervals in one low-bit-first allocation byte."""
+    spans, start = [], None
+    for bit in range(8):
+        if value & (1 << bit):
+            if start is not None:
+                spans.append((start, bit))
+                start = None
+        elif start is None:
+            start = bit
+    if start is not None:
+        spans.append((start, 8))
+    return tuple(spans)
+
+
+_FREE_BYTE_SPANS = tuple(_byte_free_spans(value) for value in range(256))
+
+
 def free_runs(bitmap: bytes, volume: Geometry):
     """Yield physical byte ranges; never join across an allocated cluster."""
     required = (volume.cluster_count + 7) // 8
@@ -109,7 +127,7 @@ def free_runs(bitmap: bytes, volume: Geometry):
         raise RecoveryError("Truncated allocation bitmap.")
     start = None
     # Most healthy volumes contain long runs of all-free or all-used clusters.
-    # Check bounded byte blocks in C before falling back to individual bits.
+    # Check bounded byte blocks in C before looking up mixed-byte free spans.
     for base in range(0, required, 512):
         checkpoint()
         block = bitmap[base:min(base + 512, required)]
@@ -133,14 +151,18 @@ def free_runs(bitmap: bytes, volume: Geometry):
                     yield volume.start + start * volume.cluster_size, volume.start + first * volume.cluster_size
                     start = None
                 continue
-            for bit in range(min(8, volume.cluster_count - first)):
-                cluster = first + bit
-                if value & (1 << bit):
-                    if start is not None:
-                        yield volume.start + start * volume.cluster_size, volume.start + cluster * volume.cluster_size
-                        start = None
-                elif start is None:
-                    start = cluster
+            valid = min(8, volume.cluster_count - first)
+            if start is not None and value & 1:
+                yield volume.start + start * volume.cluster_size, volume.start + first * volume.cluster_size
+                start = None
+            for lower, upper in _FREE_BYTE_SPANS[value]:
+                if lower >= valid:
+                    break
+                if start is None:
+                    start = first + lower
+                if upper < valid:
+                    yield volume.start + start * volume.cluster_size, volume.start + (first + upper) * volume.cluster_size
+                    start = None
     if start is not None:
         yield volume.start + start * volume.cluster_size, volume.end
 

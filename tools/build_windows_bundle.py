@@ -135,7 +135,7 @@ def build(cache: Path, output: Path) -> Path:
         '# 拾回使用说明\n\n双击 `Start-ShiHui.cmd` 启动。\n\n'
         '- [桌面操作、支持范围与故障处理](docs/desktop-guide.md)\n'
         '- [自动测试与覆盖范围](docs/test-matrix.md)\n'
-        '- [候选版交付与验收边界](docs/milestones/12-automated-coverage.md)\n'
+        '- [产品范围与恢复限制](docs/product-brief.md)\n'
         '- [Windows 验证工具使用方法](docs/windows-testing.md)\n', encoding='utf-8')
     shutil.copy2(ROOT/'tools/runtime-lock.json',output/'runtime-lock.json')
     (output/'validation').mkdir()
@@ -163,6 +163,7 @@ def build(cache: Path, output: Path) -> Path:
     (output/'Check-Package.cmd').write_bytes(b'@echo off\r\n"%~dp0runtime\\python.exe" -B "%~dp0check_package.py"\r\npause\r\n')
     shutil.copy2(ROOT/'tools/windows/check_package.py',output/'check_package.py')
     required=['runtime/pythonw.exe','runtime/python313.dll','runtime/Lib/site-packages/PySide6/QtWidgets.pyd',
+              'runtime/Lib/site-packages/PySide6/QtTest.pyd','runtime/Lib/site-packages/PySide6/Qt6Test.dll',
               'runtime/Lib/site-packages/PySide6/plugins/platforms/qwindows.dll','vendor/tsk/bin/fls.exe','vendor/tsk/bin/icat.exe',
               'vendor/tsk/bin/fat32-scan.exe','native/fat32-helper-build.json','native/fat32_scan.cpp',
               'native/test_fat32_io.cpp','native/test_fat32_io.py','native/io-test-result.json']

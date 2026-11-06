@@ -158,8 +158,12 @@ def inspect_jpeg(data: bytes, *, baseline_only=False) -> dict:
         if marker == 0xd9:
             if not scans or not components or seen != set(components):
                 raise InvalidJpeg("JPEG ended without complete component scans.")
-            return dict(size=at, sha256=hashlib.sha256(data[:at]).hexdigest(), width=width,
-                        height=height, validation="baseline_entropy" if frame == 0xc0 else "progressive_markers")
+            # Hash only the JPEG prefix without copying the complete buffer.
+            # Explicitly release both views, including when hashing fails, so
+            # callers can continue growing a bytearray after validation.
+            with memoryview(data) as view, view[:at] as content:
+                return dict(size=at, sha256=hashlib.sha256(content).hexdigest(), width=width,
+                            height=height, validation="baseline_entropy" if frame == 0xc0 else "progressive_markers")
         if marker in (0, 0xd8, 1) or 0xd0 <= marker <= 0xd7:
             raise InvalidJpeg("Unexpected JPEG standalone marker.")
         if at + 2 > len(data):

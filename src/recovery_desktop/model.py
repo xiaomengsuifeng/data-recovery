@@ -1,7 +1,19 @@
 from pathlib import PureWindowsPath
+from dataclasses import dataclass
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QSortFilterProxyModel, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QSortFilterProxyModel, QThread, Signal
 from PySide6.QtGui import QColor
+
+from recovery_core.control import checkpoint, progress
+
+
+@dataclass(frozen=True)
+class PreparedCandidates:
+    """Pure Python caches transferred to the model after preparation succeeds."""
+    items: list
+    display_rows: list
+    sort_rows: list
+    search_text: list
 
 
 def format_size(value):
@@ -49,19 +61,54 @@ class CandidateModel(QAbstractTableModel):
         self._sort_rows = []
         self.search_text = []
 
+    @staticmethod
+    def prepare(candidates):
+        """Build caches without accessing a Qt object; cancellation keeps old rows intact."""
+        try:
+            total = len(candidates)
+        except TypeError:
+            total = 0
+        items, display, sorts, searches, directories = [], [], [], [], {}
+        completed = 0
+        progress("prepare_results", 0, total, "正在整理候选文件…")
+        for completed, candidate in enumerate(candidates, 1):
+            if candidate["kind"] == "file":
+                item = dict(candidate)
+                values = CandidateModel._display_values(item)
+                directory = directories.get(values[4])
+                if directory is None:
+                    directory = (values[4], _casefold_shared(values[4]))
+                    directories[values[4]] = directory
+                values = (*values[:4], directory[0], values[5])
+                items.append(item)
+                display.append(values)
+                sorts.append(tuple(item["size"] if column == 3 else
+                                   directory[1] if column == 4 else _casefold_shared(value)
+                                   for column, value in enumerate(values)))
+                searches.append(_casefold_shared(item.get("original_path") or item["observed_path"]))
+            if completed % 256 == 0:
+                progress("prepare_results", completed, total, "正在整理候选文件…")
+        checkpoint()
+        progress("prepare_results", completed, total or completed, "候选文件整理完成")
+        return PreparedCandidates(items, display, sorts, searches)
+
     def reset(self, candidates):
-        items = [dict(c) for c in candidates if c["kind"] == "file"]
-        display, directories = [], {}
-        for item in items:
-            values = self._display_values(item)
-            directory = directories.setdefault(values[4], values[4])
-            display.append((*values[:4], directory, values[5]))
-        sorts = [tuple(item["size"] if column == 3 else _casefold_shared(value)
-                       for column, value in enumerate(values)) for item, values in zip(items, display)]
-        searches = [_casefold_shared(item.get("original_path") or item["observed_path"]) for item in items]
+        self.apply_prepared(self.prepare(candidates))
+
+    def apply_prepared(self, prepared):
+        """Install prepared data on the owning Qt thread; take ownership of its lists."""
+        if QThread.currentThread() != self.thread():
+            raise RuntimeError("Candidate caches must be applied on the model's Qt thread")
+        if not isinstance(prepared, PreparedCandidates):
+            raise TypeError("Expected prepared candidate caches")
+        if any(len(rows) != len(prepared.items) for rows in
+               (prepared.display_rows, prepared.sort_rows, prepared.search_text)):
+            raise ValueError("Candidate cache lengths do not match")
         self.beginResetModel()
-        self.items = items
-        self._display_rows, self._sort_rows, self.search_text = display, sorts, searches
+        self.items = prepared.items
+        self._display_rows = prepared.display_rows
+        self._sort_rows = prepared.sort_rows
+        self.search_text = prepared.search_text
         self.checked = set()
         self.checked_size = 0
         self.endResetModel()
@@ -92,6 +139,13 @@ class CandidateModel(QAbstractTableModel):
 
     def columnCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.headers)
+
+    def index(self, row, column, parent=QModelIndex()):
+        # Qt's default table implementation calls both Python count methods for
+        # each sort comparison. Validate the same flat-table bounds directly.
+        if not parent.isValid() and 0 <= row < len(self.items) and 0 <= column < len(self.headers):
+            return self.createIndex(row, column)
+        return QModelIndex()
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if (orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole
@@ -172,16 +226,32 @@ class CandidateFilter(QSortFilterProxyModel):
         super().__init__(parent)
         self.query = ""
         self.kind = "全部类型"
+        self._cached_sort_mode = False
+        # Qt updates sort settings before announcing the layout change, but
+        # emits each setting's changed signal only after the comparisons.
+        self.layoutAboutToBeChanged.connect(self._sort_mode_changed)
+        self.modelAboutToBeReset.connect(self._sort_mode_changed)
+        self.sortRoleChanged.connect(self._sort_mode_changed)
+        self.sortCaseSensitivityChanged.connect(self._sort_mode_changed)
+        self.sortLocaleAwareChanged.connect(self._sort_mode_changed)
         self.setSortRole(Qt.ItemDataRole.UserRole)
 
+    def _sort_mode_changed(self, *args):
+        self._cached_sort_mode = (self.sortRole() == Qt.ItemDataRole.UserRole
+                                  and self.sortCaseSensitivity() == Qt.CaseSensitivity.CaseSensitive
+                                  and not self.isSortLocaleAware())
+
     def lessThan(self, left, right):
-        if (self.sortRole() != Qt.ItemDataRole.UserRole
-                or self.sortCaseSensitivity() != Qt.CaseSensitivity.CaseSensitive
-                or self.isSortLocaleAware()):
+        # A caller may change sorting under QSignalBlocker. Comparisons still
+        # run then, so refresh directly when the notification path is blocked.
+        if self.signalsBlocked():
+            self._sort_mode_changed()
+        if not self._cached_sort_mode:
             return super().lessThan(left, right)
         rows = self.sourceModel()._sort_rows
-        left_value, right_value = rows[left.row()][left.column()], rows[right.row()][right.column()]
-        if left.column() == 3 or (left_value.isascii() and right_value.isascii()):
+        column = left.column()
+        left_value, right_value = rows[left.row()][column], rows[right.row()][column]
+        if column == 3 or (left_value.isascii() and right_value.isascii()):
             return left_value < right_value
         # QString sorts UTF-16 code units, unlike Python's Unicode code points.
         return (left_value.encode("utf-16-be", errors="surrogatepass")
@@ -195,6 +265,9 @@ class CandidateFilter(QSortFilterProxyModel):
         self.invalidateFilter()
 
     def filterAcceptsRow(self, row, parent):
+        # A previously empty filter may expose rows after settings changed with
+        # signals blocked. Refresh before Qt compares newly accepted rows.
+        self._sort_mode_changed()
         model = self.sourceModel()
         return ((not self.query or self.query in model.search_text[row])
                 and (self.kind == "全部类型" or model._display_rows[row][2] == self.kind))

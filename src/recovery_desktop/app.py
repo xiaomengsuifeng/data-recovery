@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from html import escape
 import os
 from pathlib import Path
 import sys
@@ -9,8 +10,8 @@ import uuid
 
 sys.dont_write_bytecode = True
 
-from PySide6.QtCore import Qt, QUrl, QByteArray, QBuffer, QIODevice
-from PySide6.QtGui import QDesktopServices, QImageReader, QPixmap, QFont
+from PySide6.QtCore import Qt, QUrl, QSignalBlocker, QTimer, QTextBoundaryFinder
+from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QLabel, QPushButton, QLineEdit, QFileDialog, QComboBox, QStackedWidget, QTableView,
     QHeaderView, QAbstractItemView, QSplitter, QPlainTextEdit, QProgressBar, QFrame,
@@ -24,11 +25,19 @@ from recovery_core.acquisition import acquire, resume_acquisition
 from recovery_core.preview import preview
 from recovery_core.tsk import Tsk
 from recovery_core.windows import VolumeSource, DiskSource, list_volumes, list_disks, elevate
-from .model import CandidateModel, CandidateFilter, filename, format_size
+from .model import CandidateModel, filename, format_size
+from .image_preview import ImagePreview
+from .file_details import FileDetailsDialog
+from .runtime_cache import release_type_cache
+from .preview_image import decode_preview_image
+from .result_proxy import ResultProxy, prepare_mapping
 from .worker import Worker
 
 
 FILE_KINDS = ("全部类型", "文档", "图片", "影音", "其他")
+LARGE_RESULT_COUNT = 5000
+DEBOUNCED_SEARCH_COUNT = 50000
+SEARCH_DELAY_MS = 75
 
 
 STYLE = """
@@ -74,6 +83,24 @@ def label(text, kind=None, wrap=False):
     return value
 
 
+def preview_tooltip(text):
+    """Add soft wraps without changing the selectable metadata itself."""
+    finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Grapheme, text)
+    # Qt offsets count UTF-16 units; Python string offsets count code points.
+    encoded = text.encode("utf-16-le", errors="surrogatepass")
+    parts, start, count = [], 0, 0
+    while (end := finder.toNextBoundary()) != -1:
+        count += 1
+        if count == 16:
+            parts.append(escape(encoded[start * 2:end * 2].decode("utf-16-le", errors="surrogatepass")))
+            start, count = end, 0
+    if start * 2 < len(encoded):
+        parts.append(escape(encoded[start * 2:].decode("utf-16-le", errors="surrogatepass")))
+    # Escape each complete grapheme chunk before adding the HTML entity.
+    # Long tooltips can still exceed screen height; full text remains copyable.
+    return "<qt>" + "&#8203;".join(parts).replace("\n", "<br>") + "</qt>"
+
+
 def button(text, action, primary=False):
     value = QPushButton(text)
     if primary:
@@ -113,6 +140,7 @@ class RecoveryWindow(QMainWindow):
         self.last_acquisition = None
         self.sources = []
         self._closing = False
+        self._pending_load = None
         self.setWindowTitle("拾回 · 免费文件恢复")
         screen = QApplication.primaryScreen()
         available = screen.availableGeometry() if screen else None
@@ -326,7 +354,12 @@ class RecoveryWindow(QMainWindow):
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索文件名称或原路径…")
         self.search.setClearButtonEnabled(True)
-        self.search.textChanged.connect(self.filter_changed)
+        self.filter_timer = QTimer(self)
+        self.filter_timer.setSingleShot(True)
+        self.filter_timer.setInterval(SEARCH_DELAY_MS)
+        self.filter_timer.timeout.connect(self.filter_changed)
+        self.search.textChanged.connect(self.schedule_filter)
+        self.search.returnPressed.connect(self.filter_changed)
         toolbar.addWidget(self.search, 1)
         self.kind = QComboBox()
         self.kind.addItems(FILE_KINDS)
@@ -337,9 +370,12 @@ class RecoveryWindow(QMainWindow):
         toolbar.addWidget(self.select_button)
         toolbar.addWidget(self.clear_button)
         v.addLayout(toolbar)
+        self.filter_status = label("", "muted")
+        self.filter_status.hide()
+        v.addWidget(self.filter_status)
         split = QSplitter()
         self.model = CandidateModel()
-        self.proxy = CandidateFilter()
+        self.proxy = ResultProxy()
         self.proxy.setSourceModel(self.model)
         self.model.selection_changed.connect(self.update_selection)
         self.table = QTableView()
@@ -359,13 +395,18 @@ class RecoveryWindow(QMainWindow):
         split.addWidget(self.table)
         preview_frame, p = card()
         preview_frame.setMinimumWidth(265)
+        self.details_dialog = None
+        self.file_details_button = button("查看完整名称与路径", self.show_file_details)
+        self.file_details_button.setEnabled(False)
+        p.addWidget(self.file_details_button)
         self.preview_name = label("文件预览", "title", True)
         p.addWidget(self.preview_name)
         self.preview_info = label("选中一个文件，再点击预览。", "muted", True)
         p.addWidget(self.preview_info)
-        self.preview_image = label("")
-        self.preview_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_image.setMinimumHeight(140)
+        for detail in (self.preview_name, self.preview_info):
+            detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                           | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.preview_image = ImagePreview()
         self.preview_image.hide()
         p.addWidget(self.preview_image)
         self.preview_text = QPlainTextEdit()
@@ -482,7 +523,8 @@ class RecoveryWindow(QMainWindow):
         for w in (self.home_button, self.open_button, self.resume_button, self.source_button, self.workspace_button,
                   self.scan_button, self.mode, self.partition, self.preview_button, self.recover_button,
                   self.admin_button, self.back_results, self.acquire_button, self.read_timeout, self.read_retries,
-                  self.retry_acquisition_button, self.load_acquired_button, self.initial_search, self.initial_kind):
+                  self.retry_acquisition_button, self.load_acquired_button, self.initial_search, self.initial_kind,
+                  self.search, self.kind, self.table, self.select_button, self.clear_button):
             w.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
         self.update_scan_options()
@@ -492,7 +534,14 @@ class RecoveryWindow(QMainWindow):
 
     def task_finished(self):
         worker, self.worker = self.worker, None
+        pending, self._pending_load = self._pending_load, None
+        cancelled = worker.control.cancelled.is_set()
         worker.deleteLater()
+        if pending and not self._closing and not cancelled:
+            self.run_task(*pending)
+            return
+        if pending:
+            self.task_label.setText("结果载入已取消，已有记录和结果保留。")
         self.set_busy(False)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
@@ -503,7 +552,8 @@ class RecoveryWindow(QMainWindow):
         names = {"hash": "正在校验文件数据", "source": "正在核对来源", "scan": "正在查找删除记录",
                  "carving": "正在深度查找 PNG", "jpeg": "正在深度查找 JPEG", "office": "正在深度查找 DOCX / XLSX",
                  "acquisition": "正在只读采集镜像", "acquisition_verify": "正在核对采集进度",
-                 "directories": "正在查找已删除目录", "recycle": "正在关联回收站记录", "export": "正在保存文件"}
+                 "directories": "正在查找已删除目录", "recycle": "正在关联回收站记录", "export": "正在保存文件",
+                 "prepare_results": "正在整理候选文件", "sort_results": "正在排列候选文件"}
         text = names.get(event["phase"], "正在处理")
         if event.get("message"):
             text += " · " + event["message"][-65:]
@@ -648,15 +698,15 @@ class RecoveryWindow(QMainWindow):
                         max_candidates=100000, deep_png=deep_png, reassemble_png=reassemble_png, deep_log=deep_log,
                         deep_jpeg=deep_jpeg, reassemble_jpeg=reassemble, deep_office=deep_office)
         def loaded(report):
-            self.load_report(destination, report)
-            self.search.setText(initial_search)
-            self.kind.setCurrentText(initial_kind)
+            self.load_report(destination, report, query=initial_search, kind=initial_kind, completed=completed)
+        def completed():
             self.initial_search.clear()
             self.initial_kind.setCurrentIndex(0)
             self.task_label.setText("查找完成，请选择需要保存的文件。")
         self.run_task("正在开始查找…", operation, loaded)
 
-    def load_report(self, session, report):
+    @staticmethod
+    def _validate_report(report):
         if not isinstance(report, dict):
             raise RecoveryError("扫描记录格式无效。")
         _validate_candidates(report.get("candidates"))
@@ -666,17 +716,66 @@ class RecoveryWindow(QMainWindow):
         if (not isinstance(source, dict) or not isinstance(source.get("path"), str) or not source["path"]
                 or (source.get("mount") is not None and not isinstance(source["mount"], str))):
             raise RecoveryError("扫描记录缺少有效的来源信息。")
-        source_text = source.get("mount") or source["path"]
+        return source.get("mount") or source["path"]
+
+    def load_report(self, session, report, *, query="", kind="全部类型", completed=None):
+        # A cancelled/closing scan must not replace the session when its queued
+        # result signal is delivered just before QThread.finished.
+        if self._closing or (self.worker and self.worker.control.cancelled.is_set()):
+            self.task_label.setText("结果载入已取消，已有记录和结果保留。")
+            return
         session = Path(session)
-        # Prepare cached rows before replacing the current session or filters.
-        self.model.reset(report["candidates"])
+        column, order = self.proxy.sortColumn(), self.proxy.sortOrder()
+        def prepare():
+            source_text = self._validate_report(report)
+            rows = CandidateModel.prepare(report["candidates"])
+            mapping = prepare_mapping(rows, query, kind, column, order)
+            return source_text, rows, mapping
+        def loaded(prepared):
+            if self._closing or (self.worker and self.worker.control.cancelled.is_set()):
+                self.task_label.setText("结果载入已取消，已有记录和结果保留。")
+                return
+            source_text, rows, mapping = prepared
+            self._apply_report(session, report, source_text, rows, mapping, query, kind)
+            self.task_label.setText("查找结果已载入，请选择需要保存的文件。")
+            if completed:
+                completed()
+        candidates = report.get("candidates") if isinstance(report, dict) else None
+        if isinstance(candidates, list) and len(candidates) >= LARGE_RESULT_COUNT:
+            task = ("正在整理候选文件，可取消载入…", prepare, loaded)
+            if self.worker:
+                # Wait for the scan/read worker to finish before handing off.
+                self._pending_load = task
+                self.task_label.setText(task[0])
+            else:
+                self.run_task(*task)
+        else:
+            loaded(prepare())
+
+    def _apply_report(self, session, report, source_text, rows, mapping, query, kind):
+        # All fallible preparation finishes before replacing the current session.
+        replaced_large_result = len(self.model.items) >= LARGE_RESULT_COUNT
+        self.filter_timer.stop()
+        if self.worker:
+            # Filtering and ordering are already complete. Only the model
+            # replacement itself belongs on the GUI thread.
+            self.cancel_button.setEnabled(False)
+            self.task_label.setText("正在显示候选文件…")
+            self.task_label.repaint()
+        self.proxy.apply_prepared(rows, mapping)
         self.session, self.report = session, report
-        self.search.clear()
-        self.kind.setCurrentIndex(0)
+        with QSignalBlocker(self.search), QSignalBlocker(self.kind):
+            self.search.setText(query)
+            self.kind.setCurrentText(kind)
         self.source_summary.setText(f"来源：{source_text}\n找到的是候选文件。预览和保存后可进一步检查内容。")
         self.pages.setCurrentIndex(1)
         self.filter_changed()
         self.current_changed()
+        if replaced_large_result:
+            # Qt enum conversions leave short names in CPython's type cache.
+            # Release those arena-pinning names after discarding the old report
+            # and model caches, only at a successful large-result replacement.
+            release_type_cache()
 
     def open_session(self):
         path, _ = QFileDialog.getOpenFileName(self, "打开扫描记录", self.workspace.text(), "扫描记录 (session.json)")
@@ -745,10 +844,30 @@ class RecoveryWindow(QMainWindow):
     def filter_changed(self, *_):
         if not hasattr(self, "proxy"):
             return
+        self.filter_timer.stop()
+        self.filter_status.hide()
         self.proxy.configure(self.search.text(), self.kind.currentText())
         self.results_title.setText(f"找到 {len(self.model.items):,} 个候选文件")
         self.empty_label.setVisible(self.proxy.rowCount() == 0)
         self.update_selection()
+        # Layout remapping invalidates a hidden current index without emitting
+        # currentRowChanged; clear its preview rather than leaving stale content.
+        if self.current_item() is None:
+            self.current_changed()
+
+    def schedule_filter(self, *_):
+        if not hasattr(self, "model"):
+            return
+        if len(self.model.items) < DEBOUNCED_SEARCH_COUNT or not self.search.text().strip():
+            self.filter_changed()
+            return
+        self.filter_status.setText("输入完成后更新结果；按 Enter 可立即搜索。")
+        self.filter_status.show()
+        self.filter_timer.start()
+
+    def flush_filter(self):
+        if self.filter_timer.isActive():
+            self.filter_changed()
 
     def update_selection(self):
         if not hasattr(self, "model"):
@@ -759,8 +878,12 @@ class RecoveryWindow(QMainWindow):
         self.recover_button.setEnabled(bool(count) and not self.worker)
 
     def select_visible(self):
-        self.model.set_checked_rows(self.proxy.mapToSource(self.proxy.index(row, 0)).row()
-                                    for row in range(self.proxy.rowCount()))
+        self.flush_filter()
+        visible = self.proxy.rowCount()
+        if visible == self.model.rowCount():
+            self.model.set_checked_rows(range(visible))
+        else:
+            self.model.set_checked_rows(self.proxy.visible_source_rows())
 
     def clear_selection(self):
         self.model.clear_checked()
@@ -768,11 +891,17 @@ class RecoveryWindow(QMainWindow):
     def current_item(self):
         index = self.table.currentIndex()
         if index.isValid():
-            return self.model.items[self.proxy.mapToSource(index).row()]
+            source = self.proxy.mapToSource(index)
+            if source.isValid():
+                return self.model.items[source.row()]
         return None
 
     def current_changed(self, *_):
         item = self.current_item()
+        if self.details_dialog is not None:
+            self.details_dialog.close()
+        self.file_details_button.setEnabled(item is not None)
+        self.preview_image.clear()
         self.preview_image.hide()
         self.preview_text.show()
         self.preview_text.clear()
@@ -783,39 +912,55 @@ class RecoveryWindow(QMainWindow):
         else:
             self.preview_name.setText("文件预览")
             self.preview_info.setText("选中一个文件，再点击预览。")
+        for detail in (self.preview_name, self.preview_info):
+            detail.setToolTip(preview_tooltip(detail.text()))
+
+    def show_file_details(self):
+        item = self.current_item()
+        if item is None:
+            return
+        if self.details_dialog is None:
+            self.details_dialog = FileDetailsDialog(filename(item),
+                item.get("original_path") or item["observed_path"], bool(item.get("original_path")), self)
+            self.details_dialog.finished.connect(self._details_closed)
+            self.details_dialog.open()
+        else:
+            self.details_dialog.raise_()
+
+    def _details_closed(self, *_):
+        self.details_dialog = None
 
     def request_preview(self, *_):
+        self.flush_filter()
         item = self.current_item()
         if not item or self.worker:
             return
-        self.run_task("正在生成本地预览…", lambda: preview(self.session, item["id"], self.backend()), self.display_preview)
+        self.run_task("正在生成本地预览…",
+                      lambda: decode_preview_image(preview(self.session, item["id"], self.backend())),
+                      self.display_preview)
 
     def display_preview(self, result):
+        if self._closing or (self.worker and self.worker.control.cancelled.is_set()):
+            return
         if not self.current_item() or result["candidate_id"] != self.current_item()["id"]:
             return
         self.preview_note.setText(result["note"])
         if result["kind"] == "image":
-            buffer = QBuffer()
-            buffer.setData(QByteArray(result["data"]))
-            buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-            reader = QImageReader(buffer)
-            reader.setAllocationLimit(64)
-            size = reader.size()
-            if not size.isValid() or size.width() * size.height() > 40_000_000:
-                self.preview_text.setPlainText("图像尺寸超出预览上限，或图像头部已损坏。")
+            if result.get("image_error"):
+                self.preview_image.clear()
+                self.preview_image.hide()
+                self.preview_text.show()
+                self.preview_text.setPlainText(result["image_error"])
+                self.task_label.setText("图像预览未完成，请查看提示。")
                 return
-            reader.setAutoTransform(True)
-            reader.setScaledSize(size.scaled(680, 480, Qt.AspectRatioMode.KeepAspectRatio))
-            image = reader.read()
-            if image.isNull():
-                self.preview_text.setPlainText("图像未能解码。可以尝试保存后检查。")
-                return
+            image = result["image"]
             self.preview_text.hide()
+            self.preview_image.set_image(image)
             self.preview_image.show()
-            self.preview_image.setPixmap(QPixmap.fromImage(image).scaled(max(200, self.preview_image.width()), 340,
-                                                                         Qt.AspectRatioMode.KeepAspectRatio,
-                                                                         Qt.TransformationMode.SmoothTransformation))
         else:
+            self.preview_image.clear()
+            self.preview_image.hide()
+            self.preview_text.show()
             self.preview_text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap if result.get("format") == "hex"
                                              else QPlainTextEdit.LineWrapMode.WidgetWidth)
             self.preview_text.setPlainText(result["text"])
@@ -899,11 +1044,15 @@ class RecoveryWindow(QMainWindow):
             self.show_error(str(exc))
 
     def closeEvent(self, event):
+        if self.details_dialog is not None:
+            self.details_dialog.close()
+        self.preview_image.clear()
         if self.worker:
             self._closing = True
             self.cancel_task()
             event.ignore()
         else:
+            self.filter_timer.stop()
             event.accept()
 
 

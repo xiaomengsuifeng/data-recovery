@@ -297,6 +297,23 @@ class Fat32AcceptanceEntryTests(unittest.TestCase):
 
 
 class Fat32ValidationMaterialTests(unittest.TestCase):
+    def test_runtime_lock_extracts_qttest_acceptance_components(self):
+        lock = json.loads((bundle.ROOT / "tools/runtime-lock.json").read_text(encoding="utf-8"))
+        runtime = next(item for item in lock["archives"]
+                       if item["filename"].startswith("PySide6_Essentials-"))
+        components = ("PySide6/QtTest.pyd", "PySide6/QtTest.pyi", "PySide6/Qt6Test.dll")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive_path, output = root / "runtime.whl", root / "runtime"
+            with zipfile.ZipFile(archive_path, "x") as archive:
+                for relative in (*components, "PySide6/QtNetwork.pyd"):
+                    archive.writestr(relative, relative.encode("ascii"))
+            bundle.unpack(archive_path, output, runtime.get("prefix", ""), runtime["include"])
+            for relative in components:
+                with self.subTest(component=relative):
+                    self.assertEqual((output / relative).read_bytes(), relative.encode("ascii"))
+            self.assertFalse((output / "PySide6/QtNetwork.pyd").exists())
+
     def test_helper_staging_requires_bound_complete_fault_evidence(self):
         for fault in (None, 'failed', 'cases', 'result_hash', 'harness_hash', 'report_failed',
                       'missing_cases', 'selftest', 'changed_source'):
@@ -376,6 +393,8 @@ class Fat32ValidationMaterialTests(unittest.TestCase):
             with zipfile.ZipFile(runtime, "x") as archive:
                 for relative in ("runtime/pythonw.exe", "runtime/python313.dll",
                                  "runtime/Lib/site-packages/PySide6/QtWidgets.pyd",
+                                 "runtime/Lib/site-packages/PySide6/QtTest.pyd",
+                                 "runtime/Lib/site-packages/PySide6/Qt6Test.dll",
                                  "runtime/Lib/site-packages/PySide6/plugins/platforms/qwindows.dll",
                                  "vendor/tsk/bin/fls.exe", "vendor/tsk/bin/icat.exe"):
                     archive.writestr(relative, b"test placeholder")
@@ -399,6 +418,8 @@ class Fat32ValidationMaterialTests(unittest.TestCase):
             entries = {entry["path"]: entry for entry in manifest["files"]}
             with zipfile.ZipFile(zip_path) as archive:
                 for relative in ("vendor/tsk/bin/fat32-scan.exe", "native/fat32-helper-build.json", "native/fat32_scan.cpp",
+                                 "runtime/Lib/site-packages/PySide6/QtTest.pyd",
+                                 "runtime/Lib/site-packages/PySide6/Qt6Test.dll",
                                  "native/test_fat32_io.cpp", "native/test_fat32_io.py", "native/io-test-result.json"):
                     expected = (output / relative).read_bytes()
                     self.assertEqual(entries[relative]["sha256"], hashlib.sha256(expected).hexdigest())
@@ -415,6 +436,25 @@ class Fat32ValidationMaterialTests(unittest.TestCase):
                         self.assertEqual(entries[destination]["size"], len(expected))
                         self.assertEqual(archive.read("output/" + destination), expected)
             self.assertFalse((output / "tests/fat32_fixture.py").exists())
+
+            unpack = bundle.unpack
+            for filename in ("QtTest.pyd", "Qt6Test.dll"):
+                with self.subTest(missing_component=filename):
+                    missing = "runtime/Lib/site-packages/PySide6/" + filename
+                    incomplete = root / ("missing-" + filename)
+
+                    def unpack_without_component(archive, target, prefix="", include=None):
+                        unpack(archive, target, prefix, include)
+                        (target / missing).unlink()
+
+                    with patch.object(bundle, "ROOT", source), \
+                            patch.object(bundle, "stage_fat32_helper", compiled_helper), \
+                            patch.object(bundle, "unpack", unpack_without_component):
+                        with self.assertRaisesRegex(ValueError, "Missing package component") as error:
+                            bundle.build(cache, incomplete)
+                    self.assertIn(missing, str(error.exception))
+                    self.assertFalse((incomplete / "package-manifest.json").exists())
+                    self.assertFalse(incomplete.with_name(incomplete.name + ".zip").exists())
 
 
 if __name__ == "__main__":
