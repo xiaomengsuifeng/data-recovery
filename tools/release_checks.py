@@ -9,36 +9,51 @@ def release_steps(package, output, root):
     backend = ['--tsk-bin', str(package / 'vendor/tsk/bin'), '--installed-runtime']
     rows = [('fat-extensions', python + [str(validation / 'run_fat_extensions_acceptance.py'),
              '--output', str(output / 'fat-extensions')] + backend,
-             output / 'fat-extensions/summary.json', 'extensions')]
-    for name, options in (('fat32-raw', []), ('fat32-mbr', ['--offset', '128']),
-                          ('fat32-4096-active', ['--offset', '128', '--sector-size', '4096', '--active-fat', '1'])):
+             output / 'fat-extensions/summary.json', 'extensions', {})]
+    for name, offset, sector_size, active_fat in (('fat32-raw', 0, 512, None), ('fat32-mbr', 128, 512, None),
+                                                 ('fat32-4096-active', 128, 4096, 1)):
+        options = ['--offset', str(offset), '--sector-size', str(sector_size)]
+        if active_fat is not None:
+            options += ['--active-fat', str(active_fat)]
+        expected = dict(offset=offset, sector_size=sector_size, active_fat=active_fat,
+                        partition_style='MBR' if offset else 'raw')
         rows.append((name, python + [str(validation / 'run_fat32_carving_acceptance.py'),
                     '--output', str(output / name)] + backend + options,
-                    output / name / 'fat32-carving-acceptance.json', 'carving'))
+                    output / name / 'fat32-carving-acceptance.json', 'carving', expected))
     rows.append(('desktop-soak', python + [str(root / 'tools/run_desktop_soak.py'),
                  '--package', str(package), '--output', str(output / 'desktop-soak.json'),
-                 '--count', '100000', '--cycles', '100'], output / 'desktop-soak.json', 'soak'))
+                 '--count', '100000', '--cycles', '100', '--warmup', '3'],
+                 output / 'desktop-soak.json', 'soak', dict(count=100000, requested_cycles=100, warmup=3)))
     for scale in ('1', '1.25', '1.5', '2'):
         name = 'file-details-' + scale
         rows.append((name, python + [str(root / 'tools/run_file_details_acceptance.py'),
                     '--package', str(package), '--output', str(output / name), '--scale', scale],
-                    output / name / 'acceptance.json', 'details'))
+                    output / name / 'acceptance.json', 'details', dict(scale=float(scale))))
     return rows
 
 
-def validate_evidence(path, kind, package):
+def validate_evidence(path, kind, package, *, expected):
     """Exit code alone cannot certify a stage or an incomplete/borrowed report."""
     data = json.loads(path.read_text(encoding='utf-8'))
     def require(condition, message):
         if not condition:
             raise ValueError(f'{kind}: {message}')
     require(isinstance(data, dict), 'Invalid report')
+    fields = {'extensions': set(), 'carving': {'offset', 'sector_size', 'active_fat', 'partition_style'},
+              'soak': {'count', 'requested_cycles', 'warmup'}, 'details': {'scale'}}
+    require(kind in fields, 'Unknown release check')
+    require(isinstance(expected, dict) and set(expected) == fields[kind], 'Missing expected scenario')
+    for key, value in expected.items():
+        same_type = type(data.get(key)) is type(value)
+        if key == 'scale':
+            same_type = type(data.get(key)) in (int, float) and type(value) in (int, float)
+        require(key in data and same_type and data[key] == value, 'Report differs from requested ' + key)
     if kind == 'extensions':
         require(data.get('passed') is True, 'Recovery stage failed')
         rows = data.get('legacy', [])
-        expected = {(f'fat{bits}', sector, offset) for bits in (12, 16)
-                    for sector, offset in ((512, 0), (512, 128), (1024, 128), (2048, 0), (4096, 128))}
-        require(len(rows) == 10 and {(r['filesystem'], r['sector_size'], r['offset']) for r in rows} == expected,
+        expected_cases = {(f'fat{bits}', sector, offset) for bits in (12, 16)
+                          for sector, offset in ((512, 0), (512, 128), (1024, 128), (2048, 0), (4096, 128))}
+        require(len(rows) == 10 and {(r['filesystem'], r['sector_size'], r['offset']) for r in rows} == expected_cases,
                 'Legacy FAT matrix incomplete')
         backup = data.get('fat32_backup_png', {})
         for row in [*rows, backup]:
@@ -68,8 +83,6 @@ def validate_evidence(path, kind, package):
                     and data.get('keyboard_close') is True, 'Details interaction incomplete')
             require(data.get('actual_dpr') == data.get('scale') and data.get('scale') in (1, 1.25, 1.5, 2),
                     'Unexpected scale')
-    else:
-        raise ValueError('Unknown release check: ' + kind)
     if kind in ('extensions', 'carving'):
         runtime = data.get('runtime_after', {})
         # These package-contained validators check every imported module themselves.

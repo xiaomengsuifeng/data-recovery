@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 import struct
 
-from .carving import allocation_bitmap, geometry, READ_BLOCK
+from .carving import allocation_bitmap, free_runs_in_range, geometry, READ_BLOCK
 from .common import RecoveryError, regular_file
 from .control import checkpoint, progress
 
@@ -474,26 +474,31 @@ def original_path(state: History, choices, current) -> str | None:
 
 
 def available_ranges(mapping, size: int, initialized: int, volume, bitmap):
+    """Group surviving logical bytes, visiting only each mapping's bitmap window."""
     groups, group = [], []
     for vcn, lcn, count in mapping:
-        for index in range(count):
-            if index % 4096 == 0:
-                checkpoint()
-            logical = (vcn + index) * volume.cluster_size
-            length = min(volume.cluster_size, min(size, initialized) - logical)
-            if length <= 0:
-                break
-            cluster = lcn + index
-            if bitmap[cluster // 8] & (1 << (cluster % 8)):
-                if group:
-                    groups.append(group)
-                    group = []
-                continue
-            start = volume.start + cluster * volume.cluster_size
-            if group and group[-1]["image_offset"] + group[-1]["length"] == start:
-                group[-1]["length"] += length
+        checkpoint()
+        logical = vcn * volume.cluster_size
+        length = min(count * volume.cluster_size, min(size, initialized) - logical)
+        if length <= 0:
+            continue
+        start = volume.start + lcn * volume.cluster_size
+        end, cursor = start + length, start
+        for lower, upper in free_runs_in_range(bitmap, volume, start, end):
+            # An allocated gap splits logical content even if the next mapping
+            # happens to point just after the previous surviving physical span.
+            if lower > cursor and group:
+                groups.append(group)
+                group = []
+            if group and group[-1]["image_offset"] + group[-1]["length"] == lower:
+                group[-1]["length"] += upper - lower
             else:
-                group.append({"file_offset": logical, "image_offset": start, "length": length})
+                group.append({"file_offset": logical + lower - start,
+                              "image_offset": lower, "length": upper - lower})
+            cursor = upper
+        if cursor < end and group:
+            groups.append(group)
+            group = []
     if group:
         groups.append(group)
     return groups
@@ -638,3 +643,62 @@ def extract_log(image, offset, sector_size, candidate, output, *, backend):
         digest = copy_ranges(stream, candidate["ntfs_log"]["extents"], output)
     if digest != candidate["ntfs_log"]["sha256"]:
         raise RecoveryError("日志候选的字节在保存过程中变化，结果不完整。")
+
+
+class ExtractionBatch:
+    """Reuse fully derived log evidence only within one image recovery task."""
+
+    def __init__(self, image, offset, sector_size, *, backend):
+        self._image = regular_file(image)
+        self._offset, self._sector_size, self._backend = offset, sector_size, backend
+        self._identity = self._source_identity()
+        self._candidates = None
+        self._invalid = False
+
+    def _source_identity(self):
+        value = self._image.stat()
+        return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+
+    def _check_source(self):
+        checkpoint()
+        if not self._invalid:
+            try:
+                self._invalid = self._source_identity() != self._identity
+            except OSError:
+                self._invalid, self._candidates = True, None
+                raise
+        if self._invalid:
+            self._candidates = None
+            raise RecoveryError("镜像在日志批量导出期间变化，请重新扫描。")
+
+    @staticmethod
+    def _key(candidate):
+        info = candidate["ntfs_log"]
+        return tuple(info[key] for key in ("record", "sequence", "initialization_lsn", "file_offset"))
+
+    def extract(self, candidate, output):
+        validate_candidate(candidate)
+        self._check_source()
+        if self._candidates is None:
+            derived, _ = scan_log(self._image, self._offset, self._sector_size,
+                                  backend=self._backend, max_candidates=MAX_RECORDS)
+            self._check_source()
+            indexed = {}
+            for descriptor in derived:
+                checkpoint()
+                key = self._key(descriptor)
+                if key in indexed:
+                    raise RecoveryError("旧日志候选引用重复，请重新扫描。")
+                indexed[key] = descriptor
+            self._candidates = indexed
+        descriptor = self._candidates.get(self._key(candidate))
+        # The key only locates evidence. Every persisted field, including paths,
+        # hashes and warnings, must still match the freshly derived descriptor.
+        if descriptor != {key: value for key, value in candidate.items() if key != "id"}:
+            raise RecoveryError("旧日志候选与镜像证据不一致，请重新扫描。")
+        with self._image.open("rb") as stream:
+            digest = copy_ranges(stream, descriptor["ntfs_log"]["extents"], output)
+        self._check_source()
+        if digest != descriptor["ntfs_log"]["sha256"]:
+            self._invalid, self._candidates = True, None
+            raise RecoveryError("日志候选的字节在保存过程中变化，结果不完整。")

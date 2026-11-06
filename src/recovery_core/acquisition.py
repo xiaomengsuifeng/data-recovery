@@ -149,6 +149,14 @@ def resume_acquisition(directory: Path, *, retry_bad=True, reader=None):
         _validate(state, directory)
         _check(state["source"])
         ensure_safe_locations(state["source"], directory)
+        if retry_bad:
+            for item in state["ranges"]:
+                checkpoint()
+                if item["status"] == "bad":
+                    item.update(status="pending", attempts=0)
+        first = _pending_index(state["ranges"])
+        previous = state["ranges"][first - 1] if first is not None and first > 0 else None
+        seed = None
         with (directory / "image.img").open("rb") as stream:
             for item in state["ranges"]:
                 if item["status"] == "good":
@@ -164,9 +172,15 @@ def resume_acquisition(directory: Path, *, retry_bad=True, reader=None):
                         left -= len(block)
                     if digest.hexdigest() != item["sha256"]:
                         raise RecoveryError("已采集数据校验失败，拒绝在被修改的镜像上继续。")
-                elif item["status"] == "bad" and retry_bad:
-                    item.update(status="pending", attempts=0)
-        return _run_locked(directory, state, reader or read_chunk)
+                    if item is previous:
+                        seed = item, digest
+        return _run_locked(directory, state, reader or read_chunk, seed=seed)
+
+
+def _pending_index(ranges):
+    # max keeps the first equal-priority range, preserving forward read order.
+    return max((i for i, item in enumerate(ranges) if item["status"] == "pending"),
+               key=lambda i: ranges[i]["block_bytes"], default=None)
 
 
 def _run(directory, state, reader):
@@ -174,7 +188,7 @@ def _run(directory, state, reader):
         return _run_locked(directory, state, reader)
 
 
-def _run_locked(directory, state, reader):
+def _run_locked(directory, state, reader, *, seed=None):
     path, image = directory / "acquisition.json", directory / "image.img"
     _validate(state, directory)
     state["status"] = "running"
@@ -182,6 +196,7 @@ def _run_locked(directory, state, reader):
     state.pop("image_sha256", None)
     options, source = state["options"], state["source"]
     ranges, sector = state["ranges"], source["sector_size"]
+    active_good, active_digest = seed if seed is not None else (None, None)
     checked_at = -128 * 1024 * 1024
     def save():
         for status in ("good", "bad", "pending"):
@@ -204,12 +219,9 @@ def _run_locked(directory, state, reader):
                 checkpoint()
                 # Finish the coarse pass over healthy areas before returning
                 # to progressively smaller reads around failures.
-                index = max((i for i, r in enumerate(ranges) if r["status"] == "pending"),
-                            key=lambda i: ranges[i]["block_bytes"], default=None)
+                index = _pending_index(ranges)
                 if index is None:
                     break
-                if len(ranges) > MAX_RANGES - 2:
-                    raise RecoveryError("采集坏区记录达到上限，进度已保留；请按分区缩小采集范围。")
                 item = ranges[index]
                 at, amount = item["offset"], min(item["size"], item["block_bytes"])
                 progress("acquisition", sum(r["size"] for r in ranges if r["status"] != "pending"), source["size"],
@@ -234,13 +246,29 @@ def _run_locked(directory, state, reader):
                         attempts = item["attempts"] + 1
                         replacement = dict(item, size=amount, attempts=attempts, error=str(exc)[:1024],
                                            status="bad" if attempts > options["retries"] else "pending")
-                        if replacement["status"] == "bad":
-                            write_range(at, bytes(amount))
+                    if len(ranges) + len(remainder) > MAX_RANGES:
+                        raise RecoveryError("采集分段记录达到上限，进度已保留；请按分区缩小采集范围。")
+                    if replacement["status"] == "bad":
+                        write_range(at, bytes(amount))
                     ranges[index:index + 1] = [replacement, *remainder]
                     save()
                     continue
+                merge = (index > 0 and ranges[index - 1] is active_good
+                         and active_good["offset"] + active_good["size"] == at)
+                if len(ranges) + len(remainder) - int(merge) > MAX_RANGES:
+                    raise RecoveryError("采集分段记录达到上限，进度已保留；请按分区缩小采集范围。")
+                # Keep one streaming digest for consecutive successful reads.
+                # Copy before extending so an interrupted write cannot change
+                # the hash of the last durable prefix. Resume seeds this only
+                # from a destination range whose stored digest was verified.
+                digest = active_digest.copy() if merge else hashlib.sha256()
+                digest.update(data)
+                replacement = dict(offset=active_good["offset"] if merge else at,
+                                   size=(active_good["size"] if merge else 0) + amount,
+                                   status="good", sha256=digest.hexdigest())
                 write_range(at, data)
-                ranges[index:index + 1] = [dict(offset=at, size=amount, status="good", sha256=hashlib.sha256(data).hexdigest()), *remainder]
+                ranges[index - int(merge):index + 1] = [replacement, *remainder]
+                active_good, active_digest = replacement, digest
                 save()
             _check(source)
         state["image_sha256"] = sha256_file(image)

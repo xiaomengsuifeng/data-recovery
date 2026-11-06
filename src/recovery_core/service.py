@@ -298,7 +298,12 @@ def safe_relative_path(original: str) -> Path:
             encoded = part.replace(".", "%2E")
         if encoded.endswith((".", " ")):
             encoded = encoded.rstrip(". ") + "_"
-        if re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part):
+        # Device names remain reserved with extensions or spaces before the
+        # first dot. Include console aliases and the Windows superscript digits
+        # without depending on ntpath.isreserved (added in Python 3.13).
+        device = part.partition(".")[0].rstrip(" ").upper()
+        if (device in ("CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$")
+                or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", device)):
             encoded = "_" + encoded
         if len(encoded) > 80:
             encoded = encoded[:60] + "_" + hashlib.sha256(part.encode()).hexdigest()[:12]
@@ -349,7 +354,10 @@ def _validate_candidates(candidates) -> None:
 
 
 def extract_candidate(image: Path, offset: int, sector_size: int, candidate: dict, output, *, backend) -> None:
-    """One extraction path for preview and export; session descriptors are validated by callers."""
+    """Extract independently; log export batches reuse the same evidence rules.
+
+    Session descriptors are validated by callers.
+    """
     if candidate.get("recovery_method") == "png_carving":
         image = regular_file(image)  # Carving must never read a live device.
         carving.extract_png(image, offset, sector_size, candidate, output, backend=backend)
@@ -421,6 +429,7 @@ def recover(session: Path, destination: Path, *, backend: Tsk,
         return index < len(sorted_paths) and sorted_paths[index].startswith(prefix)
 
     saved_names = set()
+    log_batch = None
     for candidate, relative in zip(candidates, paths):
         try:
             checkpoint()
@@ -474,7 +483,12 @@ def recover(session: Path, destination: Path, *, backend: Tsk,
                 # would replace the explicit user grant with OWNER RIGHTS.
                 target.parent.mkdir(parents=True, mode=0o777 if os.name == "nt" else 0o700, exist_ok=True)
                 with target.open("xb") as stream:
-                    extract_candidate(image, offset, sector_size, candidate, stream, backend=backend)
+                    if not live and candidate.get("recovery_method") == "ntfs_log":
+                        if log_batch is None:
+                            log_batch = ntfs_log.ExtractionBatch(image, offset, sector_size, backend=backend)
+                        log_batch.extract(candidate, stream)
+                    else:
+                        extract_candidate(image, offset, sector_size, candidate, stream, backend=backend)
                 result["status"] = "partial" if fragment else "exported_unverified"
             except (RecoveryError, OSError) as exc:
                 result["warnings"].append(str(exc))

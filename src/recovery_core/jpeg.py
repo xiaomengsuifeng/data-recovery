@@ -25,6 +25,7 @@ MAX_CHECKS = 100000
 REASSEMBLY_BYTES = 8 * 1024 * 1024
 TAIL_CLUSTERS = 128
 HEAD_CLUSTERS = 8
+CHECKPOINT_BYTES = 64 * 1024
 
 
 class InvalidJpeg(ValueError):
@@ -101,8 +102,12 @@ def _entropy(data, components, selectors, tables, width, height, interval):
             checkpoint()
         if interval and mcu and mcu % interval == 0:
             align()
+            check_at = at + CHECKPOINT_BYTES
             while at + 2 < len(data) and data[at:at + 2] == b"\xff\xff":
                 at += 1
+                if at >= check_at:
+                    checkpoint()
+                    check_at = at + CHECKPOINT_BYTES
             if data[at:at + 2] != bytes((255, 0xd0 + restart)):
                 raise InvalidJpeg("Missing or out-of-order JPEG restart marker.")
             at += 2
@@ -149,8 +154,12 @@ def inspect_jpeg(data: bytes, *, baseline_only=False) -> dict:
         checkpoint()
         if data[at] != 255:
             raise InvalidJpeg("JPEG marker prefix missing.")
+        check_at = at + CHECKPOINT_BYTES
         while at < len(data) and data[at] == 255:
             at += 1
+            if at >= check_at:
+                checkpoint()
+                check_at = at + CHECKPOINT_BYTES
         if at == len(data):
             raise IncompleteJpeg("Truncated JPEG marker.")
         marker = data[at]
@@ -257,13 +266,22 @@ def inspect_jpeg(data: bytes, *, baseline_only=False) -> dict:
                             raise InvalidJpeg("Out-of-order progressive JPEG coefficient scan.")
                         successive_bits[identifier][coefficient] = low
             start = at
+            # Escaped bytes, restart markers and fill bytes can span the whole
+            # input. Keep cancellation bounded without a callback per byte.
+            check_at = at + CHECKPOINT_BYTES
             while True:
                 marker_at = data.find(b"\xff", at)
+                if marker_at >= check_at:
+                    checkpoint()
+                    check_at = marker_at + CHECKPOINT_BYTES
                 if marker_at < 0 or marker_at + 1 >= len(data):
                     raise IncompleteJpeg("JPEG lacks a complete EOI marker.")
                 end = marker_at + 1
                 while end < len(data) and data[end] == 255:
                     end += 1
+                    if end >= check_at:
+                        checkpoint()
+                        check_at = end + CHECKPOINT_BYTES
                 if end == len(data):
                     raise IncompleteJpeg("Truncated entropy marker.")
                 code = data[end]
@@ -391,7 +409,9 @@ def scan_jpeg(image: Path, offset: int, sector_size: int, *, backend, max_candid
             if len(locations) > TAIL_CLUSTERS:
                 limited += 1
             for tail, end in locations[:TAIL_CLUSTERS]:
-                maximum = min(end - tail, REASSEMBLY_BYTES - len(prefix))
+                # Earlier cuts leave more space for the tail than the longest
+                # cached prefix. Bound each assembled candidate separately.
+                maximum = min(end - tail, REASSEMBLY_BYTES - (cuts[0] - start))
                 amount = min(maximum, 65536)
                 while amount:
                     if amount > budget or not prefix:
@@ -403,14 +423,16 @@ def scan_jpeg(image: Path, offset: int, sector_size: int, *, backend, max_candid
                         if tail == cut:
                             continue
                         checkpoint()
+                        head_size = cut - start
+                        tail_size = min(amount, REASSEMBLY_BYTES - head_size)
                         try:
-                            info = inspect_jpeg(prefix[:cut - start] + suffix, baseline_only=True)
+                            info = inspect_jpeg(prefix[:head_size] + suffix[:tail_size], baseline_only=True)
                         except IncompleteJpeg:
-                            incomplete = True
+                            incomplete |= head_size + amount < REASSEMBLY_BYTES
                             continue
                         except InvalidJpeg:
                             continue
-                        spans = _trim([[start, cut - start], [tail, amount]], info["size"])
+                        spans = _trim([[start, head_size], [tail, tail_size]], info["size"])
                         if len(spans) != 2 or max(start, tail) < min(cut, tail + spans[1][1]):
                             continue
                         matches[info["sha256"]] = (info, spans)
@@ -531,4 +553,6 @@ def extract_jpeg(image, offset, sector_size, candidate, output, *, backend):
         raise RecoveryError("JPEG candidate changed since the scan.")
     for at in range(0, len(data), 65536):
         checkpoint()
-        output.write(data[at:at + 65536])
+        block = data[at:at + 65536]
+        if output.write(block) != len(block):
+            raise RecoveryError("Short write during JPEG extraction; the saved result is partial.")

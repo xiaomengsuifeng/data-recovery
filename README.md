@@ -4,9 +4,23 @@
 
 主要解决直接删除、误删文件夹，以及清空回收站后仍留有可读取记录的文件恢复。文件是否能恢复取决于残留数据；不把候选数量或预览成功当作恢复成功率。
 
+本次集中收尾修复 JPEG 重组容量、文本及文档预览边界、下载重试、验收场景绑定、exFAT 诊断预算与 NTFS 日志批量导出，统一纳入第 36–42 轮改动。源码与新包验证入口集中见[软件收尾记录](docs/milestones/42-comprehensive-software-closeout.md)，包验收结论绑定完整 ZIP 名称及旁置报告。
+
+旧日志数据范围查询及 PNG/JPEG 导出短写保护见[第 36 轮记录](docs/milestones/36-log-range-and-output-optimization.md)。
+
+PNG 碎片重组进一步减少重复遍历整卷位图；搜索范围、内容验证和读取预算保持一致，见[局部搜索优化与基准](docs/milestones/37-png-search-window-optimization.md)。
+
+FAT32 分配表解析现在跳过全零块，并补齐空文件哈希及结果核验的取消检查；性能对照和验证范围见[分配表与核验取消优化](docs/milestones/38-fat32-bitmap-and-cancellation.md)。
+
+文档预览按 32,000 字符上限收集摘录，减少长文档的多余文字拼接，并补齐取消检查；显示结果和后续部件校验保持一致，见[文档预览优化记录](docs/milestones/39-document-preview-optimization.md)。
+
+目录扫描合并短时间内的重复断点写入，并补全 Windows 保留设备名的导出保护；性能对照、取消续扫与验证范围见[目录断点与导出名称优化](docs/milestones/40-metadata-checkpoint-and-windows-names.md)。
+
+只读采集合并连续成功区间，解决健康数据耗尽分段记录上限及旧断点续采停滞；同时补齐分区识别、JPEG 长标记的取消检查，并提前拒绝 exFAT 重复位图项。兼容性与回归证据见[采集与解析边界修复](docs/milestones/41-acquisition-and-parser-boundaries.md)。
+
 ## Windows 使用
 
-当前包的完整名称、启动方式和验收入口统一维护在[桌面指南](docs/desktop-guide.md#启动)。2026-11-06 扫描优化版复用旧 NTFS 日志目录索引，加速 JPEG 局部位图搜索，并补齐日志导出短写检查；源码回归、性能基准和新包验收入口见[本轮交付记录](docs/milestones/35-code-audit-and-scan-optimization.md)。此前的完整名称详情、缓存兼容性和统一软件验收沿用，[相关说明](docs/milestones/34-compatibility-and-release-checks.md)。
+当前包的完整名称、启动方式和验收入口统一维护在[桌面指南](docs/desktop-guide.md#启动)。2026-11-06 集中收尾版的完整软件验收见[本轮交付记录](docs/milestones/42-comprehensive-software-closeout.md)；此前的索引及局部搜索基准保留在[第 35 轮记录](docs/milestones/35-code-audit-and-scan-optimization.md)。此前的完整名称详情、缓存兼容性和统一软件验收沿用，[相关说明](docs/milestones/34-compatibility-and-release-checks.md)。
 
 此前完成筛选后的批量选择、增量搜索、后台图片解码和进程内存优化；10 万条结果中选择 99% 可见项约由 398 ms 降至 46 ms。当前包包含第 29–32 轮优化，性能取舍和历史包验收见 [此前优化与打包记录](docs/milestones/32-desktop-optimization-package.md)。
 

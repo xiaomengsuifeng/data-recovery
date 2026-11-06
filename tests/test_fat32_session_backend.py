@@ -60,7 +60,8 @@ class Fat32SessionTraversalTests(unittest.TestCase):
     def scan(self, session, *, backend=None, snapshots=None, saved=None):
         backend = self.backend() if backend is None else backend
 
-        def save(value):
+        def save(value, *, min_interval):
+            self.assertEqual(min_interval, 1)
             if snapshots is not None:
                 snapshots.append(copy.deepcopy(value))
 
@@ -193,7 +194,7 @@ for index, request in enumerate(sys.stdin.buffer):
                 patch('recovery_core.tsk.fat32_boot_geometry', return_value=SimpleNamespace(active_fat=0, cluster_size=512, boot_sector=0)), \
                 patch('recovery_core.tsk._output_encoding', return_value='utf-8'), \
                 patch('recovery_core.tsk.partial', return_value=None), \
-                patch('recovery_core.tsk.save_partial', side_effect=lambda value: snapshots.append(copy.deepcopy(value))), \
+                patch('recovery_core.tsk.save_partial', side_effect=lambda value, **kwargs: snapshots.append(copy.deepcopy(value))), \
                 patch('recovery_core.tsk.Fat32Session', return_value=session), \
                 patch.object(session, 'listing', wraps=session.listing) as listing:
             with self.assertRaisesRegex(SessionFailure, 'source read failed'):

@@ -429,10 +429,13 @@ class Tsk:
         def save():
             # Persist only completed directories. Cancellation during a listing
             # leaves its original queue entry available to a later image resume.
+            # Like content scans, retain each safe snapshot but coalesce disk
+            # writes; run_stage flushes deferred state on failure/cancellation.
             if not re.fullmatch(r"\\\\\.\\[A-Za-z]:", str(image)):
                 save_partial(dict(candidates=candidates, warnings=warnings,
                                   queue=[list(item) for item in pending], visited=sorted(visited), failed=failed,
-                                  budget_reached=budget_reached, root_listing_completed=root_listing_completed))
+                                  budget_reached=budget_reached, root_listing_completed=root_listing_completed),
+                             min_interval=1)
 
         if saved is None:
             # Retain TSK's whole-volume orphan search, but perform it only once.
@@ -554,6 +557,16 @@ class Tsk:
         """Explicit live-volume scope; do not enter TSK's virtual orphan directory."""
         candidates, known = [], set()
         warnings = ["快速扫描范围仅包含可达目录，未做全卷孤立记录搜索；可选择完整搜索，或先采集镜像再扫描。"]
+
+        def add_warnings(notices):
+            # Keep a slot for the incomplete-scope diagnostic, shared across
+            # directory errors and skipped records throughout this scan.
+            if len(warnings) + len(notices) >= METADATA_WARNING_LIMIT:
+                warnings.append(f"快速扫描达到 {METADATA_WARNING_LIMIT:,} 条诊断记录的上限，部分目录项尚未处理。")
+                return False
+            warnings.extend(notices)
+            return True
+
         pending = deque([("2", "/")])  # TSK's exFAT root inode.
         discovered, visited = {"2"}, set()
         while pending:
@@ -602,11 +615,13 @@ class Tsk:
                         discovered.add(child_inode)
                         pending.append((child_inode, path.rstrip("/") + "/"))
                     elif deleted or reallocated:
-                        warnings.extend(notices)
+                        if not add_warnings(notices):
+                            return candidates, warnings
             except (RecoveryError, OSError) as exc:
                 if inode == "2":
                     raise
-                warnings.append(f"目录 {prefix}（记录 {inode}）未能完整扫描：{exc}")
+                if not add_warnings([f"目录 {prefix}（记录 {inode}）未能完整扫描：{exc}"]):
+                    return candidates, warnings
             visited.add(inode)
         return candidates, warnings
 

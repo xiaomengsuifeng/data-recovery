@@ -200,6 +200,7 @@ def fat32_bitmap(image: Path, volume: Fat32) -> bytes:
     if remaining > MAX_FAT32_READ_BYTES:
         raise RecoveryError("FAT32 allocation metadata exceeds the read budget; scan incomplete.")
     result = bytearray(required)
+    empty_block = bytes(FAT32_READ_BLOCK)
     with image.open("rb", buffering=0) as stream:
         for table in tables:
             # Reserved FAT entries 0 and 1 do not describe data clusters.
@@ -213,6 +214,9 @@ def fat32_bitmap(image: Path, volume: Fat32) -> bytes:
                 data = stream.read(size)
                 if len(data) != size:
                     raise RecoveryError("Truncated FAT32 allocation metadata; scan incomplete.")
+                # Zero blocks add no reservations, including in mirrored tables.
+                if data == empty_block[:size]:
+                    continue
                 for index, (value,) in enumerate(struct.iter_unpack("<I", data), first):
                     if value & 0x0fffffff:
                         result[index // 8] |= 1 << (index % 8)
@@ -283,6 +287,7 @@ def exfat_geometry(image: Path, offset: int, sector_size: int, *, length: int | 
 
 
 def exfat_bitmap(image: Path, volume: Exfat) -> bytes:
+    checkpoint()
     required = (volume.cluster_count + 7) // 8
     maximum = 64 * 1024 * 1024
     if required > maximum:
@@ -292,6 +297,7 @@ def exfat_bitmap(image: Path, volume: Exfat) -> bytes:
             checkpoint()
             stream.seek(at)
             data = stream.read(size)
+            checkpoint()
             if len(data) != size:
                 raise RecoveryError("Truncated exFAT allocation metadata.")
             return data
@@ -307,23 +313,27 @@ def exfat_bitmap(image: Path, volume: Exfat) -> bytes:
                 yield read(position, volume.cluster_size)
                 current = int.from_bytes(read(volume.origin + volume.fat * volume.sector_size + current * 4, 4), "little")
 
-        entries = []
+        bitmap_entry = None
         for block in chain(volume.root, maximum):
             stop = False
             for index in range(0, len(block), 32):
+                if index % (64 * 1024) == 0:
+                    checkpoint()
                 entry = block[index:index + 32]
                 if entry[0] == 0:
                     stop = True
                     break
                 if entry[0] == 0x81:
-                    entries.append(entry)
+                    if bitmap_entry is not None:
+                        raise RecoveryError("exFAT must have one unambiguous active allocation bitmap.")
+                    bitmap_entry = entry
             if stop:
                 break
-        if len(entries) != 1 or entries[0][1] & 1:
+        checkpoint()
+        if bitmap_entry is None or bitmap_entry[1] & 1:
             raise RecoveryError("exFAT must have one unambiguous active allocation bitmap.")
-        entry = entries[0]
-        first = int.from_bytes(entry[20:24], "little")
-        size = int.from_bytes(entry[24:32], "little")
+        first = int.from_bytes(bitmap_entry[20:24], "little")
+        size = int.from_bytes(bitmap_entry[24:32], "little")
         if size != required:
             raise RecoveryError("Unexpected exFAT allocation bitmap length.")
         result = bytearray()
@@ -333,4 +343,5 @@ def exfat_bitmap(image: Path, volume: Exfat) -> bytes:
                 break
         if len(result) != required:
             raise RecoveryError("Incomplete exFAT allocation bitmap chain.")
+        checkpoint()
         return bytes(result)

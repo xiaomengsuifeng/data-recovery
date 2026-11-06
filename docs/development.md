@@ -1,5 +1,19 @@
 # 拾回 0.3.0rc2 开发说明
 
+第 42 轮集中收尾的七项修复、回归与新包验收统一见[软件收尾记录](milestones/42-comprehensive-software-closeout.md)。`tools/benchmark_preview_zip.py` 对照 ZIP 预览预算，`tools/benchmark_ntfs_log_batch.py` 对照同次日志批量导出的重复验证工作；各工具参数见 `--help`。下载器使用独占临时文件并清理自身失败产物，既有及并发缓存不被覆盖。`--full-release` 将报告中的缩放、FAT32 布局及稳定性工作量与本次请求逐项核对。
+
+只读采集的连续成功区间合并、格式 1 断点兼容及分区/JPEG/exFAT 边界修复见[第 41 轮记录](milestones/41-acquisition-and-parser-boundaries.md)。摘要只在目标写入和同步成功后更新，续采先校验全部已完成数据；坏区分段上限继续保留。
+
+目录断点合并写入与 Windows 保留设备名保护见[第 40 轮记录](milestones/40-metadata-checkpoint-and-windows-names.md)。`tools/benchmark_metadata_journal.py --output <新文件路径>` 对照固定 Git 实现，核对候选、目录顺序及最终断点字节；使用合成列表和真实断点写入，不包含 TSK 执行或磁盘读取。
+
+文档预览的按需文字摘录、部件校验及协作取消见[第 39 轮记录](milestones/39-document-preview-optimization.md)。`tools/benchmark_document_preview.py --output <新文件路径>` 对照固定 Git 实现，分别记录完整文档计算和文字摘录阶段；不包含恢复读取或 Qt 绘制。
+
+FAT32 全零分配表块优化与哈希/结果核验的协作取消见[第 38 轮记录](milestones/38-fat32-bitmap-and-cancellation.md)。`tools/benchmark_fat32_bitmap.py --output <新文件路径>` 对照固定 Git 实现，核对位图和读取轨迹；仅测量内存内映射，磁盘读取范围保持不变。
+
+PNG 碎片重组的局部位图查询与有界提示检查见[第 37 轮优化](milestones/37-png-search-window-optimization.md)。`tools/benchmark_png_search.py --output <新文件路径>` 对照固定 Git 实现，核对候选、读取预算及完整读取轨迹；仅测量内存内计算。
+
+后续源码将旧日志数据范围查询改为批量位图遍历，并补齐 PNG/JPEG 短写保护。新基准入口为 `tools/benchmark_log_ranges.py --output <新文件路径>`；范围、回归和与现有包的区别见[日志范围查询与图片导出优化](milestones/36-log-range-and-output-optimization.md)。
+
 2026-11-06 全仓扫描后的旧日志目录索引复用、JPEG 局部位图遍历和短写保护见[代码审查与扫描优化](milestones/35-code-audit-and-scan-optimization.md)。`tools/benchmark_scan_hotspots.py --output <新文件路径>` 比较固定 Git 基线与当前源码的路径解析、位图查询；这些是内存计算基准，不代表整盘恢复速度。
 
 预览尺寸适配、完整名称复制、循环稳定性和 Windows 打包门禁见[预览与稳定性交付记录](milestones/33-preview-stability-delivery.md)。`tools/run_desktop_soak.py` 在同一 Windows 进程中反复载入、选择、预览、取消和清空；`tools/run_package_acceptance.py` 从新 ZIP 解压独立副本后运行自己的 Python/Qt、严格套件及 PE 依赖检查。GitHub Actions 的 `windows-package` job 依赖源码回归通过，并调用同一打包验收入口；本地结果不代表远端 job 已执行。

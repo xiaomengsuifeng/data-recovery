@@ -1,5 +1,19 @@
 # 自动测试与覆盖矩阵
 
+第 42 轮集中修复与严格源码/新包验收见[软件收尾记录](milestones/42-comprehensive-software-closeout.md)。新增 `test_jpeg_tail_capacity.py`、`test_preview_text_boundaries.py`、`test_preview_zip_budget.py`、`test_runtime_downloads.py`、`test_exfat_warning_budget.py`、`test_ntfs_log_batch.py`，并扩展发布场景绑定回归。以下“尚未重新打包”描述对应历史轮次当时的状态，第 36–42 轮统一进入本次新包；最终包结果以 ZIP 旁同名报告为准。
+
+2026-11-06 采集分段与解析取消边界修复新增 33 项测试、40 个参数子用例。管理员严格源码套件 **1,085/1,085 项通过、7,682 个参数子用例、零失败/错误/跳过**，行覆盖 **93.88%**、分支覆盖 **87.70%**；旧断点兼容、写入失败保护、分区/JPEG 取消及 exFAT 位图边界证据见[第 41 轮记录](milestones/41-acquisition-and-parser-boundaries.md)。尚未重新打包。
+
+2026-11-06 目录断点与 Windows 导出名称优化新增 12 项测试、341 个参数子用例。管理员严格源码套件 **1,052/1,052 项通过、7,642 个参数子用例、零失败/错误/跳过**，行覆盖 **93.78%**、分支覆盖 **87.50%**；真实断点写入对照、取消续扫及临时目录导出证据见[第 40 轮记录](milestones/40-metadata-checkpoint-and-windows-names.md)。尚未重新打包。
+
+2026-11-06 文档预览优化新增 11 项测试、166 个参数子用例，包括 Qt Worker 显示和取消清理。管理员严格源码套件 **1,040/1,040 项通过、7,301 个参数子用例、零失败/错误/跳过**，行覆盖 **93.76%**、分支覆盖 **87.46%**；输出等价、后续部件校验及性能取舍见[第 39 轮记录](milestones/39-document-preview-optimization.md)。尚未重新打包。
+
+2026-11-06 FAT32 全零表块与核验取消优化新增 10 项测试、94 个参数子用例。管理员严格源码套件 **1,029/1,029 项通过、7,135 个参数子用例、零失败/错误/跳过**，行覆盖 **93.74%**、分支覆盖 **87.43%**；独立位图对照、取消复现和性能取舍见[第 38 轮记录](milestones/38-fat32-bitmap-and-cancellation.md)。尚未重新打包。
+
+2026-11-06 PNG 局部搜索优化新增 7 项测试、277 个参数子用例。管理员严格源码套件 **1,019/1,019 项通过、7,041 个参数子用例、零失败/错误/跳过**，行覆盖 **93.72%**、分支覆盖 **87.42%**；搜索边界、逐次读取对照和性能取舍见[第 37 轮记录](milestones/37-png-search-window-optimization.md)。尚未重新打包。
+
+2026-11-06 后续源码优化新增 12 项旧日志范围分组与 PNG/JPEG 输出回归。管理员严格套件 **1,012/1,012 项通过、6,764 个参数子用例、零失败/错误/跳过**，行覆盖 **93.70%**、分支覆盖 **87.39%**；结果与尚未重打包的边界见[日志范围查询与图片导出优化](milestones/36-log-range-and-output-optimization.md)。
+
 2026-11-06 代码审查新增 21 项路径索引、局部位图、JPEG 搜索边界及日志短写回归。首次普通权限测试的两项符号链接跳过已在管理员环境补验：严格源码套件 **1,000/1,000 通过、6,083 个参数子用例、零失败/错误/跳过**，行覆盖 **93.68%**、分支覆盖 **87.31%**。新包使用独立运行时复验，最终结果绑定 ZIP 旁外置报告；历史权限限制、性能对照和新包入口见[代码审查与扫描优化](milestones/35-code-audit-and-scan-optimization.md)。
 
 本轮增加预览宽窄往返、DPR、长名称完整复制与资源释放回归，以及包完整性、运行时来源、错误退出和循环资源门槛测试。源码全套、同一进程 10 万候选循环、新包独立运行时与四档原生界面的最终计数和证据见[预览与稳定性交付记录](milestones/33-preview-stability-delivery.md)及本轮 ZIP 旁的外置报告。以下 R2 和更早轮次的计数属于历史结果。
@@ -80,8 +94,12 @@ FAT32 镜像内容深扫补充 FAT 分配位图、四种格式组合、JPEG 有�
 | JPEG 局部位图搜索 | 前后 4 MiB 及顺序 32 MiB 边界、允许尾部跨越起点搜索半径、全卷参照下候选/摘要/进度/读取预算保持一致 | `test_jpeg_search_window.py` |
 | JPEG 去重与续扫 | 跨块签名、重复偏移不重复验证、相同内容不同位置、失败签名计数和预算、非法断点、取消后重建索引及候选上限 | `test_jpeg_scan_index.py` |
 | JPEG 摘要内存 | bytes/bytearray 与 EOI 后缀、原缓冲区有界摘要、成功/异常后视图释放、损坏拒绝、真实连续/碎片提取、分配与摘要变化拒绝 | `test_jpeg_memory.py` |
+| JPEG 长标记取消 | 头部及熵区连续 FF、FF00、重启标记、重启填充、64 KiB 检查边界、正常结果及异常分类保持一致 | `test_jpeg_cancellation.py` |
 | 只读采集 | 文件/卷/整盘身份、扇区和块大小、超时/短读/坏扇区、先正常区再细分重试、零填充、短写循环、满盘、取消、断点和重复续采 | `test_acquisition.py`、`test_acquisition_boundaries.py`、`test_runtime_boundaries.py` |
 | 采集状态保护 | 范围覆盖与上限、非法字段、源更换、目标篡改、good 区域摘要、锁、原子进度、失败后保留 pending 状态 | `test_acquisition.py`、`test_acquisition_boundaries.py` |
+| 连续采集与旧断点 | 健康区合并、同上限续采、旧版满额断点、非尾部优先区间、坏区隔离及重试、末尾短块、目标篡改、短写取消和 fsync 失败后的摘要一致性 | `test_acquisition_ranges.py` |
+| 分区识别取消 | 入口、读取前后、空 GPT 条目、格式及备份探测、源字节不变、Qt Worker 取消信号且无成功结果 | `test_partition_cancellation.py` |
+| exFAT 位图目录边界 | 同簇/跨簇重复立即拒绝、零项/非活动项/错误长度、停止符、合法位图、大簇遍历及读取期间取消 | `test_exfat_bitmap_bounds.py` |
 | 扫描断点 | 元数据目录队列、PNG/JPEG 块游标、完成阶段复用、版本/源/TSK/选项不符、损坏或过大 JSON、非法阶段、并发锁、fsync/替换失败 | `test_scan_resume.py`、`test_resume_boundaries.py`、`test_cli_boundaries.py` |
 | 断点快照隔离 | 嵌套候选及阶段缓存隔离、别名与循环、tuple 与子类、嵌套上下文、写盘失败后保留新内存快照和旧磁盘快照 | `test_journal_snapshots.py` |
 | 续扫锁范围 | 占用时不读取断点或源镜像、读取至发布持续持锁、预检错误/取消释放锁、并发调用不覆盖新进度 | `test_scan_locking.py` |

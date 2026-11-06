@@ -172,13 +172,18 @@ class PackageAcceptanceTests(unittest.TestCase):
                    patch.object(gate, 'verify_source', return_value={'fixture.py': 'source-digest'}),
                    patch.object(gate, 'input_snapshot', return_value={'fixture.py': 'test-digest'}))
         def release(package, target, root):
-            return [('extension', ['fixture'], target / 'extension-fixture.json', 'fixture')]
+            return [('extension', ['fixture'], target / 'extension-fixture.json', 'fixture', {'scenario': 'fixture'})]
         with patches[0], patches[1], patches[2], patches[3], redirect_stdout(io.StringIO()), \
                 patch.object(gate, 'release_steps', side_effect=release), \
                 patch.object(gate, 'validate_evidence', side_effect=ValueError('Incomplete release evidence')
-                             if failure == 'evidence' else None):
+                             if failure == 'evidence' else None) as validate:
             code = gate.main(['--archive', str(archive), '--output', str(output), '--expected-tests', '1',
                               '--expected-sha256', gate.sha(archive)] + (['--full-release'] if full else []))
+        if full and failure != 'process':
+            validate.assert_called_once_with(output / 'extension-fixture.json', 'fixture',
+                                             output / 'unpacked/fixture', expected={'scenario': 'fixture'})
+        else:
+            validate.assert_not_called()
         return code, json.loads((output / 'acceptance.json').read_text())
 
     def test_timeout_is_failed_and_process_is_reaped(self):
@@ -204,6 +209,7 @@ class PackageAcceptanceTests(unittest.TestCase):
         self.assertTrue(report['full_release_requested'])
         self.assertEqual(len(report['steps']), 4)
         self.assertEqual(len(report['steps'][-1]['evidence_sha256']), 64)
+        self.assertEqual(report['steps'][-1]['expected_scenario'], {'scenario': 'fixture'})
 
     def test_full_release_rejects_bad_evidence_despite_successful_process(self):
         code, report = self.run_fixture_gate('evidence', full=True)

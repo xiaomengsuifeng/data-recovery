@@ -44,7 +44,7 @@ class ExtentReader:
 
 
 def reconstruct(stream, start, run_end, volume, bitmap, budget):
-    from .carving import free_runs, inspect_png, InvalidPng, SIGNATURE
+    from .carving import free_runs_in_range, inspect_png, InvalidPng, SIGNATURE
     # Require the entire IHDR to survive in the first extent. This avoids
     # searching tails for arbitrary false signatures or reconstructing headers.
     if run_end - start < 33:
@@ -66,15 +66,27 @@ def reconstruct(stream, start, run_end, volume, bitmap, budget):
     if not cuts:
         return None, False, False
     limited = last >= first + HEAD_CLUSTERS * volume.cluster_size
+    left, right = start - RADIUS, start + RADIUS
+    # Preserve the warning for ANY excluded free space, including distant runs
+    # with no tail candidates. Query small windows so a large volume does not
+    # require copying its entire prefix/suffix bitmap just to find one run.
+    step = 32768 * volume.cluster_size
+    for lower, upper in ((volume.start, left), (right, volume.end)):
+        if limited:
+            break
+        for begin in range(lower, upper, step):
+            if next(free_runs_in_range(bitmap, volume, begin, min(begin + step, upper)), None) is not None:
+                limited = True
+                break
     locations = []
-    for a, b in free_runs(bitmap, volume):
+    # Restrict tail starts to the radius, but retain enough of a crossing run
+    # for the full bounded payload. Clipping at right would lose valid tails.
+    for a, b in free_runs_in_range(bitmap, volume, left, right + MAX_BYTES):
         checkpoint()
-        lower = max(a, start - RADIUS)
+        lower = max(a, left)
         lower = volume.start + max(0, (lower - volume.start + volume.cluster_size - 1)
                                    // volume.cluster_size) * volume.cluster_size
-        if a < start - RADIUS or b > start + RADIUS:
-            limited = True
-        for tail in range(lower, min(b, start + RADIUS), volume.cluster_size):
+        for tail in range(lower, min(b, right), volume.cluster_size):
             if start <= tail < first:
                 continue
             locations.append((tail, b))

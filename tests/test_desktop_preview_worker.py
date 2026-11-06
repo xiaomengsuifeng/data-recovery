@@ -6,6 +6,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+from recovery_core.preview import describe, MAX_TEXT
+from test_document_preview import document, xml_text
+
 try:
     from PySide6.QtCore import QThread, QTimer
     from PySide6.QtWidgets import QApplication
@@ -76,6 +79,58 @@ class DesktopPreviewWorkerTests(unittest.TestCase):
         self.assertNotEqual(decode_threads[0], self.app.thread())
         self.assertEqual(display_threads, [self.app.thread()])
         self.assertFalse(self.window.preview_image.pixmap().isNull())
+        self.assertEqual(self.errors, [])
+
+    def test_document_excerpt_displays_exact_prefix_as_plain_text(self):
+        content = '<script>plain text</script>\n' + '中文' * MAX_TEXT
+        payload = document([('word/document.xml', xml_text([content]))])
+
+        def load(session, identifier, backend):
+            return dict(describe(payload, 'report.docx'), candidate_id=identifier)
+
+        with patch('recovery_desktop.app.preview', side_effect=load):
+            self.window.request_preview()
+            self.pump(lambda: self.window.worker is None)
+        self.assertEqual(self.window.preview_text.toPlainText(), content[:MAX_TEXT])
+        self.assertEqual(self.window.task_label.text(), '预览完成')
+        self.assertTrue(self.window.preview_image.isHidden())
+        self.assertEqual(self.errors, [])
+
+    def test_cancel_document_parse_stops_before_later_member_and_clears_worker(self):
+        from xml.etree import ElementTree as ET
+        payload = document([('xl/sharedStrings.xml', b'<root>first</root>'),
+                            ('xl/worksheets/sheet1.xml', b'<root>later</root>')])
+        entered, release = Event(), Event()
+        parsed, cancelled, heartbeat = [], [], []
+        original = ET.fromstring
+
+        def parse(raw):
+            result = original(raw)
+            parsed.append(raw)
+            entered.set()
+            if not release.wait(3):
+                raise RuntimeError('Document parser gate timeout')
+            return result
+
+        def load(session, identifier, backend):
+            return dict(describe(payload, 'report.xlsx'), candidate_id=identifier)
+
+        with patch('recovery_desktop.app.preview', side_effect=load), \
+                patch('recovery_core.preview.ElementTree.fromstring', side_effect=parse):
+            try:
+                self.window.request_preview()
+                self.pump(entered.is_set)
+                self.window.worker.cancelled.connect(lambda: cancelled.append(True))
+                QTimer.singleShot(0, lambda: heartbeat.append(True))
+                self.pump(lambda: bool(heartbeat))
+                self.window.cancel_task()
+            finally:
+                release.set()
+            self.pump(lambda: self.window.worker is None)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(cancelled, [True])
+        self.assertEqual(self.window.preview_note.text(), '')
+        self.assertEqual(self.window.preview_text.toPlainText(), '')
         self.assertEqual(self.errors, [])
 
     def test_cancel_during_decode_keeps_gui_responsive_and_discards_result(self):

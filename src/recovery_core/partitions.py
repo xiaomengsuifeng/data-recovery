@@ -6,6 +6,7 @@ import struct
 import zlib
 
 from .common import RecoveryError, regular_file
+from .control import checkpoint
 from .filesystems import boot_format, exfat_geometry, fat32_geometry, read_boot_sector
 from .legacy_fat import legacy_fat_geometry
 
@@ -32,16 +33,20 @@ def validate_partition_bounds(path: Path, offset: int, sector_size: int) -> None
 
 
 def inspect_image(path: Path) -> list[dict]:
+    checkpoint()
     path = regular_file(path)
     length = path.stat().st_size
     found = []
     seen = set()
     with path.open("rb") as source:
         def read(offset, size):
+            checkpoint()
             if offset < 0 or offset + size > length:
                 return b""
             source.seek(offset)
-            return source.read(size)
+            data = source.read(size)
+            checkpoint()
+            return data
 
         def probe(lba, sector_size, label, partition_sectors=None):
             key = lba * sector_size
@@ -51,19 +56,23 @@ def inspect_image(path: Path) -> list[dict]:
             except RecoveryError:
                 backups = []
                 for candidate_sector in (512, 1024, 2048, 4096):
+                    checkpoint()
                     if key % candidate_sector:
                         continue
                     try:
                         recovered, selected = read_boot_sector(path, key // candidate_sector, candidate_sector,
                                                               length=length)
+                        checkpoint()
                         if selected:
                             backups.append((recovered, candidate_sector))
                     except RecoveryError:
+                        checkpoint()
                         continue
                 if len(backups) != 1:
                     return
                 boot, bps = backups[0]
                 filesystem = "fat32"
+            checkpoint()
             if filesystem in ("fat12", "fat16"):
                 sectors = int.from_bytes(boot[19:21], "little") or int.from_bytes(boot[32:36], "little")
             else:
@@ -81,17 +90,20 @@ def inspect_image(path: Path) -> list[dict]:
                     fat32_geometry(path, key // bps, bps)
                 elif filesystem in ("fat12", "fat16"):
                     legacy_fat_geometry(path, key // bps, bps)
+                checkpoint()
                 seen.add(key)
                 found.append(dict(label=label + " · " + filesystem.upper(), offset=key // bps,
                                   sector_size=bps, size=size, filesystem=filesystem))
 
         probe(0, 512, "分区镜像")
+        checkpoint()
         if found:
             return found
         mbr = read(0, 512)
         if len(mbr) != 512 or mbr[510:512] != b"\x55\xaa":
             raise RecoveryError("未识别到 NTFS / exFAT / FAT12 / FAT16 / FAT32 分区或有效分区表。请选择 raw 镜像。")
         for sector in (512, 1024, 2048, 4096):
+            checkpoint()
             header = read(sector, sector)
             if header[:8] == b"EFI PART":
                 header_size = int.from_bytes(header[12:16], "little")
@@ -109,6 +121,7 @@ def inspect_image(path: Path) -> list[dict]:
                 if len(entries) != count * entry_size or zlib.crc32(entries) != array_crc:
                     raise RecoveryError("GPT 分区条目校验失败。")
                 for index in range(count):
+                    checkpoint()
                     entry = entries[index * entry_size:(index + 1) * entry_size]
                     if entry[:16] == bytes(16):
                         continue
@@ -117,6 +130,7 @@ def inspect_image(path: Path) -> list[dict]:
                         probe(first, sector, f"GPT 分区 {index + 1}", last - first + 1)
                 break
             for index in range(4):
+                checkpoint()
                 entry = mbr[446 + 16 * index:462 + 16 * index]
                 kind, first, size = entry[4], *struct.unpack_from("<II", entry, 8)
                 if not kind or not size:
@@ -124,6 +138,7 @@ def inspect_image(path: Path) -> list[dict]:
                 if kind in (5, 15, 133):
                     extended, current, visited = first, first, set()
                     while current not in visited and len(visited) < 128:
+                        checkpoint()
                         visited.add(current)
                         ebr = read(current * sector, 512)
                         if len(ebr) != 512 or ebr[510:512] != b"\x55\xaa":
@@ -139,6 +154,9 @@ def inspect_image(path: Path) -> list[dict]:
                         current = extended + relative_next
                 elif kind != 238:
                     probe(first, sector, f"MBR 分区 {index + 1}", size)
+    checkpoint()
     if not found:
         raise RecoveryError("此镜像中未找到受支持的 NTFS / exFAT / FAT12 / FAT16 / FAT32 分区。")
-    return sorted(found, key=lambda item: item["offset"] * item["sector_size"])
+    result = sorted(found, key=lambda item: item["offset"] * item["sector_size"])
+    checkpoint()
+    return result

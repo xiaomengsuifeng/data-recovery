@@ -13,6 +13,7 @@ class RecoveryError(Exception):
 
 
 def sha256_file(path: Path) -> str:
+    checkpoint()
     digest = hashlib.sha256()
     total = path.stat().st_size
     completed = 0
@@ -23,6 +24,7 @@ def sha256_file(path: Path) -> str:
             completed += len(block)
             if completed % (16 * 1024 * 1024) == 0 or completed == total:
                 progress("hash", completed, total)
+    checkpoint()
     return digest.hexdigest()
 
 

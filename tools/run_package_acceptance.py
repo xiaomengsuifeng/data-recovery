@@ -222,12 +222,13 @@ def main(argv=None):
         if args.full_release:
             require(all(row['status'] == 'passed' for row in report['steps']), 'Basic package checks failed')
             environment['QT_QPA_PLATFORM'] = 'windows'
-            for name, command, evidence, kind in release_steps(package, output, ROOT):
+            for name, command, evidence, kind, expected in release_steps(package, output, ROOT):
                 row = run_step(name, command, output, package, environment, args.timeout)
                 row['evidence'] = str(evidence)
+                row['expected_scenario'] = expected
                 try:
                     require(row['status'] == 'passed', 'Release process failed')
-                    validate_evidence(evidence, kind, package)
+                    validate_evidence(evidence, kind, package, expected=expected)
                     row['evidence_sha256'] = sha(evidence)
                 except Exception as error:
                     row.update(status='failed', evidence_error=str(error))

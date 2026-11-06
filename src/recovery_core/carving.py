@@ -457,7 +457,8 @@ def extract_png(image: Path, offset: int, sector_size: int, candidate: dict, out
             block = stream.read(min(READ_BLOCK, remaining))
             if not block:
                 raise RecoveryError("Source image became unreadable during PNG extraction.")
-            output.write(block)
+            if output.write(block) != len(block):
+                raise RecoveryError("Short write during PNG extraction; the saved result is partial.")
             copied_digest.update(block)
             remaining -= len(block)
         if copied_digest.hexdigest() != info["sha256"]:

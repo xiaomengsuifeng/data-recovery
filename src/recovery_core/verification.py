@@ -14,6 +14,7 @@ import re
 import stat
 
 from .common import RecoveryError, read_json, sha256_file
+from .control import checkpoint
 
 
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}", re.ASCII)
@@ -120,6 +121,7 @@ def verify(recovery_dir: Path, manifest_path: Path) -> dict:
     Exact path, filename, and directory statistics are conditional on an exact
     content match. Unknown original paths do not borrow observed-path evidence.
     """
+    checkpoint()
     try:
         if _is_link(Path(recovery_dir).lstat()):
             raise RecoveryError("The export root must not be a symbolic link or reparse point.")
@@ -142,6 +144,7 @@ def verify(recovery_dir: Path, manifest_path: Path) -> dict:
     targets = []
     target_paths = set()
     for index, item in enumerate(files):
+        checkpoint()
         if not isinstance(item, dict):
             raise RecoveryError(f"Manifest target {index} must be an object.")
         key = _path_key(item.get("original_path"))
@@ -157,6 +160,7 @@ def verify(recovery_dir: Path, manifest_path: Path) -> dict:
     validated = []
     candidate_ids, saved_keys = set(), set()
     for index, item in enumerate(records):
+        checkpoint()
         if not isinstance(item, dict):
             raise RecoveryError(f"Recovery result {index} must be an object.")
         candidate_id = item.get("candidate_id")
@@ -187,6 +191,7 @@ def verify(recovery_dir: Path, manifest_path: Path) -> dict:
     usable = []
     inode_keys = set()
     for item, parts in validated:
+        checkpoint()
         output = {"candidate_id": item["candidate_id"], "saved_path": item.get("saved_path"),
                   "reported_status": item["status"], "status": "not_exported",
                   "actual_size": None, "actual_sha256": None}
@@ -228,6 +233,7 @@ def verify(recovery_dir: Path, manifest_path: Path) -> dict:
     by_content = defaultdict(deque)
     by_path = defaultdict(list)
     for index, output in enumerate(usable):
+        checkpoint()
         content_key = (output["actual_size"], output["actual_sha256"])
         by_content[content_key].append(index)
         by_exact[(output["path_key"], *content_key)].append(index)
@@ -236,12 +242,14 @@ def verify(recovery_dir: Path, manifest_path: Path) -> dict:
     assignments, consumed = {}, set()
     # Reserve all exact path matches first, regardless of manifest ordering.
     for index, target in enumerate(targets):
+        checkpoint()
         queue = by_exact[(target["path_key"], target["expected_size"], target["expected_sha256"])]
         if queue:
             chosen = queue.popleft()
             assignments[index] = chosen
             consumed.add(chosen)
     for index, target in enumerate(targets):
+        checkpoint()
         if index in assignments:
             continue
         queue = by_content[(target["expected_size"], target["expected_sha256"])]
@@ -254,6 +262,7 @@ def verify(recovery_dir: Path, manifest_path: Path) -> dict:
 
     correct_paths = correct_filenames = correct_directories = 0
     for index, target in enumerate(targets):
+        checkpoint()
         path_key = target.pop("path_key")
         output = usable[assignments[index]] if index in assignments else None
         path_matches = bool(output and output["path_key"] == path_key)
@@ -270,6 +279,7 @@ def verify(recovery_dir: Path, manifest_path: Path) -> dict:
                       status="exact_content" if output else ("content_mismatch_or_consumed" if by_path[path_key] else "not_found"),
                       path_candidate_ids=by_path[path_key])
     total, exact = len(targets), len(assignments)
+    checkpoint()
     return {"schema_version": 1, "recovery_status": recovery_status,
             "recovery_completed": recovery_status == "completed",
             "all_targets_verified": bool(total and exact == total and correct_paths == total and recovery_status == "completed"),

@@ -130,8 +130,10 @@ class AcquisitionBoundaryTests(unittest.TestCase):
         self.assertNotIn("image_sha256", result)
 
     def test_range_budget_retains_a_resumable_checkpoint(self):
-        with patch.object(acquisition, "MAX_RANGES", 3):
-            result = acquisition.acquire(self.source, self.output, block_bytes=512, reader=self.reader)
+        def unreadable(*args):
+            raise acquisition.ReadFailure("injected bad sectors")
+        with patch.object(acquisition, "MAX_RANGES", 2):
+            result = acquisition.acquire(self.source, self.output, block_bytes=512, retries=0, reader=unreadable)
         self.assertEqual(result["status"], "failed")
         self.assertGreater(result["pending_bytes"], 0)
         result = acquisition.resume_acquisition(self.output, reader=self.reader)

@@ -54,7 +54,8 @@ class MetadataTraversalTests(unittest.TestCase):
                 value = value()
             stream.write(value.encode("utf-8"))
 
-        def save(value):
+        def save(value, *, min_interval):
+            self.assertEqual(min_interval, 1)
             if save_hook is not None:
                 save_hook(value)
             if snapshots is not None:
