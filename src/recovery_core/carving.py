@@ -167,6 +167,31 @@ def free_runs(bitmap: bytes, volume: Geometry):
         yield volume.start + start * volume.cluster_size, volume.end
 
 
+def free_runs_in_range(bitmap: bytes, volume: Geometry, start: int, end: int):
+    """Enumerate only the bitmap bytes intersecting a physical search window.
+
+    Align the small bitmap slice to whole bytes, then clip its free runs back
+    to the requested byte range. Padding bits never extend the source volume.
+    """
+    checkpoint()
+    if len(bitmap) < (volume.cluster_count + 7) // 8:
+        raise RecoveryError("Truncated allocation bitmap.")
+    if type(start) is not int or type(end) is not int or start > end:
+        raise RecoveryError("Invalid free-space search range.")
+    start, end = max(start, volume.start), min(end, volume.end)
+    if start >= end:
+        return
+    first_byte = (start - volume.start) // volume.cluster_size // 8
+    stop_cluster = min(volume.cluster_count,
+                       ((end - volume.start + volume.cluster_size - 1) // volume.cluster_size + 7) // 8 * 8)
+    window = Geometry(volume.start + first_byte * 8 * volume.cluster_size,
+                      volume.cluster_size, stop_cluster - first_byte * 8)
+    for lower, upper in free_runs(bitmap[first_byte:(stop_cluster + 7) // 8], window):
+        lower, upper = max(start, lower), min(end, upper)
+        if lower < upper:
+            yield lower, upper
+
+
 def _unallocated(bitmap: bytes, volume: Geometry, start: int, end: int) -> bool:
     if not volume.start <= start < end <= volume.end:
         return False

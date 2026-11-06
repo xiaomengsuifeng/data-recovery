@@ -438,14 +438,24 @@ def histories(mft: bytes, rows: list[LogRecord], volume):
     return all_histories, current
 
 
-def original_path(state: History, all_histories, current) -> str | None:
+def _directory_choices(all_histories, current):
+    """Index directory evidence once per scan; retain every ambiguous name."""
     choices = defaultdict(set)
-    for number, (seq, allocated, directory, file_names) in current.items():
+    for index, (number, (seq, allocated, directory, file_names)) in enumerate(current.items()):
+        if index % 256 == 0:
+            checkpoint()
         if allocated and directory:
             choices[(number, seq)].update(file_names)
-    for parent in all_histories:
+    for index, parent in enumerate(all_histories):
+        if index % 256 == 0:
+            checkpoint()
         if parent.directory and not parent.invalid:
             choices[(parent.number, parent.sequence)].update(parent.file_names)
+    checkpoint()
+    return dict(choices)
+
+
+def original_path(state: History, choices, current) -> str | None:
     if len(state.file_names) != 1 or 5 not in current:
         return None
     reference, name = next(iter(state.file_names))
@@ -454,10 +464,11 @@ def original_path(state: History, all_histories, current) -> str | None:
         key = (reference & ((1 << 48) - 1), reference >> 48)
         if key == (5, current[5][0]) and current[5][1:3] == (True, True):
             return "/" + "/".join(reversed(path))
-        if key in seen or len(choices[key]) != 1:
+        names = choices.get(key, ())
+        if key in seen or len(names) != 1:
             return None
         seen.add(key)
-        reference, name = next(iter(choices[key]))
+        reference, name = next(iter(names))
         path.append(name)
     return None
 
@@ -499,8 +510,8 @@ def copy_ranges(stream, extents, output=None) -> str:
             if not data:
                 raise RecoveryError("日志指向的数据区读取不完整。")
             digest.update(data)
-            if output is not None:
-                output.write(data)
+            if output is not None and output.write(data) != len(data):
+                raise RecoveryError("Short write during NTFS log extraction; the saved result is partial.")
             remaining -= len(data)
     return digest.hexdigest()
 
@@ -526,6 +537,7 @@ def scan_log(image: Path, offset: int, sector_size: int, *, backend, max_candida
     states, current = histories(mft, rows, volume)
     bitmap = allocation_bitmap(image, offset, sector_size, volume, backend)
     candidates, diagnostics, budget = [], [], MAX_HASH_BYTES
+    directory_choices = None
     # Multiple initializations with the same file reference are ambiguous.
     counts = defaultdict(int)
     for state in states:
@@ -551,7 +563,9 @@ def scan_log(image: Path, offset: int, sector_size: int, *, backend, max_candida
                 if not 0 < initialized <= size <= MAX_FILE_BYTES or sum(n for _, _, n in mapping) * volume.cluster_size != allocated or size > allocated:
                     raise InvalidLog("Historical data size, allocation or initialized length is unsupported.")
                 groups = available_ranges(mapping, size, initialized, volume, bitmap)
-                path = original_path(state, states, current)
+                if directory_choices is None:
+                    directory_choices = _directory_choices(states, current)
+                path = original_path(state, directory_choices, current)
                 diagnostic.update(original_size=size, initialized_size=initialized,
                                   available_bytes=sum(e["length"] for g in groups for e in g))
                 for extents in groups:

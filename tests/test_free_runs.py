@@ -2,7 +2,7 @@ import random
 import unittest
 from unittest.mock import patch
 
-from recovery_core.carving import Geometry, free_runs
+from recovery_core.carving import Geometry, free_runs, free_runs_in_range
 from recovery_core.common import RecoveryError
 from recovery_core.control import OperationCancelled, TaskControl, checkpoint, task_scope
 
@@ -103,6 +103,67 @@ class FreeRunsTests(unittest.TestCase):
             # The final free bit is still pending when the next block cancels.
             self.assertEqual(len(observed), 2047 if value == 85 else 0)
             self.assertTrue(all(end <= volume.start + 4096 * volume.cluster_size for _, end in observed))
+
+
+class FreeRunWindowTests(unittest.TestCase):
+    def assert_window(self, bitmap, volume, start, end):
+        expected = [(max(a, start), min(b, end)) for a, b in reference_runs(bitmap, volume)
+                    if max(a, start) < min(b, end)]
+        self.assertEqual(list(free_runs_in_range(bitmap, volume, start, end)), expected)
+
+    def test_all_byte_values_and_partial_cluster_windows(self):
+        for value in range(256):
+            for count in (1, 5, 8, 9, 15, 16):
+                volume = Geometry(19, 512, count)
+                bitmap = bytes((value, value ^ 255))
+                for start, end in ((0, volume.end + 100), (20, 530), (518, 2067),
+                                   (volume.end - 1, volume.end), (19, 19)):
+                    self.assert_window(bitmap, volume, start, end)
+
+    def test_random_windows_match_independent_per_cluster_oracle(self):
+        rng = random.Random(20261106)
+        for _ in range(300):
+            count = rng.randrange(1, 9000)
+            bitmap = rng.randbytes((count + 7) // 8)
+            volume = Geometry(rng.randrange(8192), rng.choice((512, 4096, 65536)), count)
+            start, end = sorted(rng.randrange(-512, volume.end + 1024) for _ in range(2))
+            self.assert_window(bitmap, volume, start, end)
+
+    def test_block_boundaries_and_empty_outside_windows(self):
+        for bitmap in (bytes(1025), b'\xff' * 1025, b'\x55' * 1025,
+                       bytes(511) + b'\x80\x01' + bytes(512)):
+            volume = Geometry(37, 512, len(bitmap) * 8 - 3)
+            for start, end in ((-100, 0), (volume.end, volume.end + 100),
+                               (37 + 4095 * 512 + 1, 37 + 4100 * 512 - 1),
+                               (37, volume.end)):
+                self.assert_window(bitmap, volume, start, end)
+        self.assertEqual(list(free_runs_in_range(b'', Geometry(37, 512, 0), 0, 100)), [])
+
+    def test_truncated_bitmap_is_rejected_even_for_an_early_window(self):
+        with self.assertRaisesRegex(RecoveryError, 'Truncated allocation bitmap'):
+            list(free_runs_in_range(b'\0', Geometry(0, 512, 9), 0, 1))
+
+    def test_invalid_range_is_rejected(self):
+        for start, end in ((2, 1), (False, 1), (0, True), (0.0, 1), (0, None)):
+            with self.subTest(start=start, end=end), self.assertRaises(RecoveryError):
+                list(free_runs_in_range(b'\0', Geometry(0, 512, 8), start, end))
+
+    def test_cancellation_before_and_during_window_scan(self):
+        control = TaskControl()
+        control.cancelled.set()
+        with task_scope(control), self.assertRaises(OperationCancelled):
+            list(free_runs_in_range(b'\0', Geometry(0, 512, 8), 0, 1))
+        calls = 0
+
+        def cancel_later():
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                raise OperationCancelled()
+
+        with patch('recovery_core.carving.checkpoint', side_effect=cancel_later), \
+                self.assertRaises(OperationCancelled):
+            list(free_runs_in_range(bytes(2048), Geometry(0, 512, 16384), 512, 512 * 16384))
 
 
 if __name__ == "__main__":

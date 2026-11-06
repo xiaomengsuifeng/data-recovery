@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .common import RecoveryError
 from .control import checkpoint, progress
-from .carving import geometry, allocation_bitmap, free_runs, _unallocated
+from .carving import geometry, allocation_bitmap, free_runs, free_runs_in_range, _unallocated
 from .filesystems import identify
 from .journal import partial, save_partial
 
@@ -346,10 +346,10 @@ def scan_jpeg(image: Path, offset: int, sector_size: int, *, backend, max_candid
             # First try physical-order free runs. This covers multiple extents
             # separated by allocated files without incorporating their bytes.
             data, spans = bytearray(), []
-            for a, b in free_runs(bitmap, volume):
-                if b <= start:
-                    continue
-                a = max(a, start)
+            # A span starting within 32 MiB can contribute at most 8 MiB.
+            # Include that suffix without traversing unrelated volume bits.
+            for a, b in free_runs_in_range(bitmap, volume, start,
+                                          start + 32 * 1024 * 1024 + REASSEMBLY_BYTES):
                 if a - start > 32 * 1024 * 1024 or len(spans) == 32 or len(data) >= REASSEMBLY_BYTES:
                     break
                 amount = min(b - a, REASSEMBLY_BYTES - len(data))
@@ -375,7 +375,12 @@ def scan_jpeg(image: Path, offset: int, sector_size: int, *, backend, max_candid
                 return next(iter(matches.values())) if len(matches) == 1 else None
             prefix = read(start, cuts[-1] - start) if cuts[-1] - start <= budget else b""
             locations = []
-            for a, b in free_runs(bitmap, volume):
+            # Tail starts are local; their free suffix may extend past the
+            # start-search radius and must remain available for reconstruction.
+            for a, b in free_runs_in_range(bitmap, volume, start - 4 * 1024 * 1024,
+                                          start + 4 * 1024 * 1024 + REASSEMBLY_BYTES):
+                if a >= start + 4 * 1024 * 1024:
+                    break
                 lower = max(a, start - 4 * 1024 * 1024)
                 lower = volume.start + max(0, math.ceil((lower - volume.start) / volume.cluster_size)) * volume.cluster_size
                 for tail in range(lower, min(b, start + 4 * 1024 * 1024), volume.cluster_size):

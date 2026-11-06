@@ -1,5 +1,7 @@
 # 自动测试与覆盖矩阵
 
+2026-11-06 代码审查新增 21 项路径索引、局部位图、JPEG 搜索边界及日志短写回归。首次普通权限测试的两项符号链接跳过已在管理员环境补验：严格源码套件 **1,000/1,000 通过、6,083 个参数子用例、零失败/错误/跳过**，行覆盖 **93.68%**、分支覆盖 **87.31%**。新包使用独立运行时复验，最终结果绑定 ZIP 旁外置报告；历史权限限制、性能对照和新包入口见[代码审查与扫描优化](milestones/35-code-audit-and-scan-optimization.md)。
+
 本轮增加预览宽窄往返、DPR、长名称完整复制与资源释放回归，以及包完整性、运行时来源、错误退出和循环资源门槛测试。源码全套、同一进程 10 万候选循环、新包独立运行时与四档原生界面的最终计数和证据见[预览与稳定性交付记录](milestones/33-preview-stability-delivery.md)及本轮 ZIP 旁的外置报告。以下 R2 和更早轮次的计数属于历史结果。
 
 2026-10-29 R2 管理员严格回归为 **901/901 项通过、5,961 个参数子用例、零失败/错误/跳过**，行覆盖 93.41%、分支覆盖 86.84%。新增 `test_incremental_filter.py`、`test_preview_image.py`、`test_desktop_preview_worker.py`，扩展候选准备与可见结果选择回归，并补齐 QtTest 打包门禁。基准、取消/失败路径、新包独立运行时与原生验收入口见 [优化与重打包记录](milestones/32-desktop-optimization-package.md)；包内测试状态以新 ZIP 旁外置报告为准。
@@ -63,10 +65,11 @@ FAT32 镜像内容深扫补充 FAT 分配位图、四种格式组合、JPEG 有�
 | 完整目录遍历 | 单次组合根列表、超过 2,000 目录的末端文件、现存目录桥接、真实/虚拟孤立目录、别名防环、精确/超预算、根/子目录失败、取消后队列与预算保留、旧断点及非法状态 | `test_metadata_traversal.py`、`test_scan_resume.py` |
 | exFAT 卷扫描范围 | 默认完整搜索及超时、可选可达目录遍历、虚拟目录排除、防环、三个预算、损坏记录、取消、镜像行为保持 | `test_exfat_directory_scan.py`、`test_desktop_scan_scope.py` |
 | 回收站与旧日志 | `$I/$R` 关联、索引缺失/损坏、日志页和记录验证、历史记录复用、已分配簇排除、缺口片段、伪造候选拒绝 | `test_recycle_bin.py`、`test_ntfs_log.py` |
+| 日志目录索引与写入 | 当前/历史目录、Unicode、歧义/复用/循环/深度边界、独立逐层参照、单次构建与取消、多段摘要、短写/无进展/写入异常/源截断 | `test_ntfs_log_paths.py`、`test_ntfs_log_io.py` |
 | PNG | 签名跨块、CRC、块顺序/尺寸、截断、已分配空间拒绝、读取与候选预算、内容变化、预览导出复核 | `test_carving.py` |
 | DOCX/XLSX 内容扫描 | ZIP/OPC 与 XML 校验、CRC/解压限制、伪造和截断归档、跨块签名、已分配区拒绝、候选预算、取消续扫、旧断点兼容、预览导出与短写 | `test_ooxml.py`、`test_office.py` |
 | Office CLI/界面 | 默认关闭、选项传递、设备模式清除、忙碌/失败/取消状态、控件可达、文档分类及未知名称提示 | `test_extended_cli.py`、`test_office_ui.py` |
-| 分配位图优化 | 全部单字节尾簇及 65,536 种双字节组合、跨块范围、均匀/稀疏/混合位图、独立逐簇参照、填充/额外字节和截断、开始前及途中取消 | `test_bitmap.py`、`test_free_runs.py` |
+| 分配位图优化 | 全部单字节尾簇及 65,536 种双字节组合、跨块范围、均匀/稀疏/混合位图、局部窗口/非簇对齐/卷外范围、独立逐簇参照、填充/额外字节和截断、开始前及途中取消 | `test_bitmap.py`、`test_free_runs.py` |
 | 扫描结果发布 | JSON 写入中断、fsync/发布失败后续扫、保留已有结果、最终进度写失败仍能重开 | `test_scan_publication.py` |
 | 导出路径冲突 | 文件与目录同名、两种顺序、大小写、多层路径、生成后缀碰撞、路径规划取消 | `test_recovery_paths.py` |
 | 大列表与会话状态 | Unicode 各列双向排序与 Qt 差分、大小跨整数边界、排序配置回退、显示/筛选一致性、增量选择、隐藏已选项、替换/清空/重载、失败重置保留状态、输入副本、无效索引、损坏会话、空预览 | `test_candidate_model.py`、`test_desktop_ui.py` |
@@ -74,6 +77,7 @@ FAT32 镜像内容深扫补充 FAT 分配位图、四种格式组合、JPEG 有�
 | 后台整理与输入合并 | 纯数据后台准备、GUI 线程原子提交、阶段进度、准备失败、扫描到整理移交、整理中/结果排队后/移交时取消、关闭窗口、旧会话与选择保留、连续输入合并、Enter/类型/清空/选择/预览立即应用条件 | `test_candidate_preparation.py`、`test_desktop_responsiveness.py` |
 | JPEG | 基线/渐进标记、量化和 Huffman 表、采样/尺寸、扫描头、熵数据、重启标记、逐前缀截断、512 次固定种子变异 | `test_jpeg.py`、`test_jpeg_boundaries.py` |
 | JPEG 碎片 | 顺序多段及邻近两段、有效尾部歧义拒绝、越界/重叠描述、分配变化、摘要变化、候选/签名/读取预算 | `test_jpeg.py`、`test_jpeg_boundaries.py` |
+| JPEG 局部位图搜索 | 前后 4 MiB 及顺序 32 MiB 边界、允许尾部跨越起点搜索半径、全卷参照下候选/摘要/进度/读取预算保持一致 | `test_jpeg_search_window.py` |
 | JPEG 去重与续扫 | 跨块签名、重复偏移不重复验证、相同内容不同位置、失败签名计数和预算、非法断点、取消后重建索引及候选上限 | `test_jpeg_scan_index.py` |
 | JPEG 摘要内存 | bytes/bytearray 与 EOI 后缀、原缓冲区有界摘要、成功/异常后视图释放、损坏拒绝、真实连续/碎片提取、分配与摘要变化拒绝 | `test_jpeg_memory.py` |
 | 只读采集 | 文件/卷/整盘身份、扇区和块大小、超时/短读/坏扇区、先正常区再细分重试、零填充、短写循环、满盘、取消、断点和重复续采 | `test_acquisition.py`、`test_acquisition_boundaries.py`、`test_runtime_boundaries.py` |

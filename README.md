@@ -6,7 +6,7 @@
 
 ## Windows 使用
 
-当前包的完整名称、启动方式和验收入口统一维护在[桌面指南](docs/desktop-guide.md#启动)。2026-11-06 兼容性版本增加可滚动的完整名称与路径详情，改进缓存释放兼容性，并将严格包测试、真实引擎合成恢复和原生窗口稳定性串成统一软件验收；实现与证据边界见[本轮交付记录](docs/milestones/34-compatibility-and-release-checks.md)。
+当前包的完整名称、启动方式和验收入口统一维护在[桌面指南](docs/desktop-guide.md#启动)。2026-11-06 扫描优化版复用旧 NTFS 日志目录索引，加速 JPEG 局部位图搜索，并补齐日志导出短写检查；源码回归、性能基准和新包验收入口见[本轮交付记录](docs/milestones/35-code-audit-and-scan-optimization.md)。此前的完整名称详情、缓存兼容性和统一软件验收沿用，[相关说明](docs/milestones/34-compatibility-and-release-checks.md)。
 
 此前完成筛选后的批量选择、增量搜索、后台图片解码和进程内存优化；10 万条结果中选择 99% 可见项约由 398 ms 降至 46 ms。当前包包含第 29–32 轮优化，性能取舍和历史包验收见 [此前优化与打包记录](docs/milestones/32-desktop-optimization-package.md)。
 

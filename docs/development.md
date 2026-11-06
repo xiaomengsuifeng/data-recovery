@@ -1,5 +1,7 @@
 # 拾回 0.3.0rc2 开发说明
 
+2026-11-06 全仓扫描后的旧日志目录索引复用、JPEG 局部位图遍历和短写保护见[代码审查与扫描优化](milestones/35-code-audit-and-scan-optimization.md)。`tools/benchmark_scan_hotspots.py --output <新文件路径>` 比较固定 Git 基线与当前源码的路径解析、位图查询；这些是内存计算基准，不代表整盘恢复速度。
+
 预览尺寸适配、完整名称复制、循环稳定性和 Windows 打包门禁见[预览与稳定性交付记录](milestones/33-preview-stability-delivery.md)。`tools/run_desktop_soak.py` 在同一 Windows 进程中反复载入、选择、预览、取消和清空；`tools/run_package_acceptance.py` 从新 ZIP 解压独立副本后运行自己的 Python/Qt、严格套件及 PE 依赖检查。GitHub Actions 的 `windows-package` job 依赖源码回归通过，并调用同一打包验收入口；本地结果不代表远端 job 已执行。
 
 2026-10-29 的部分结果批量选择、收窄搜索、紧凑只读行号表、目录排序缓存共享和后台图片解码见 [本轮优化与重打包](milestones/32-desktop-optimization-package.md)。新增 `benchmark_incremental_filter.py`、`benchmark_preview_image.py`、`benchmark_desktop_memory.py` 分别记录完整交互、实际图片渲染和 Windows 整进程内存的前后对照。

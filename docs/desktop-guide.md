@@ -2,13 +2,13 @@
 
 拾回帮助你查找 NTFS / exFAT / FAT12 / FAT16 / FAT32 磁盘上的误删文件，包括直接删除、误删目录，以及仍有残留记录的回收站文件。扫描、预览、导出和镜像采集都在本地完成，无需账号，不收取恢复费用。
 
-本页是当前便携包的使用与验收入口。2026-11-06 兼容性版本沿用此前的恢复能力和大列表优化，新增可滚动、键盘操作和完整复制的名称路径详情，改进缓存释放兼容性，并提供统一软件验收入口。[本次改动及验收方式](milestones/34-compatibility-and-release-checks.md)。此前专用 FAT32 USB 的 12 个删除样本内容全部匹配，11 个长名原路径匹配，1 个短名首字符保持未知；这不代表任意删除数据都可恢复，也不是本包的新实盘证据。历史实盘证据见 [FAT32 交付记录](milestones/23-fat32-usb-portable-package.md)。
+本页是当前便携包的使用与验收入口。2026-11-06 扫描优化版加速旧 NTFS 日志路径解析和 JPEG 碎片搜索，补齐日志导出短写检查；恢复范围、名称路径详情和大列表交互保持不变。[本次改动及验收方式](milestones/35-code-audit-and-scan-optimization.md)。此前专用 FAT32 USB 的 12 个删除样本内容全部匹配，11 个长名原路径匹配，1 个短名首字符保持未知；这不代表任意删除数据都可恢复，也不是本包的新实盘证据。历史实盘证据见 [FAT32 交付记录](milestones/23-fat32-usb-portable-package.md)。
 
 升级到本次增强引擎后，请重新扫描来源；旧扫描记录仍可用对应旧包处理，跨引擎的预览、导出和续扫会被拒绝。
 
 ## 启动
 
-适用系统：Windows 11 x64（Intel / AMD）。完整解压 `ShiHui-0.3.0rc2-compatibility-20261106-windows-x64.zip`，双击 `Start-ShiHui.cmd`。包内自带 Python、Qt 界面和恢复引擎，不需要另装 Python 或用 pip 安装依赖。不要直接在压缩包里运行，不要单独移动启动文件。包验收结论、详细证据和 SHA-256 位于 ZIP 旁同名的 `.validation.md`、`.validation.json` 和 `.sha256` 文件中；请按完整包名核对，不以相同的 `0.3.0rc2` 版本号混用不同轮次的验收记录。[包验收说明](milestones/34-compatibility-and-release-checks.md)
+适用系统：Windows 11 x64（Intel / AMD）。完整解压 `ShiHui-0.3.0rc2-scan-optimized-20261106-windows-x64.zip`，双击 `Start-ShiHui.cmd`。包内自带 Python、Qt 界面和恢复引擎，不需要另装 Python 或用 pip 安装依赖。不要直接在压缩包里运行，不要单独移动启动文件。包验收结论、详细证据和 SHA-256 位于 ZIP 旁同名的 `.validation.md`、`.validation.json` 和 `.sha256` 文件中；请按完整包名核对，不以相同的 `0.3.0rc2` 版本号混用不同轮次的验收记录。[包验收说明](milestones/35-code-audit-and-scan-optimization.md#重新打包与验收)
 
 准备直接扫描磁盘时，请先把软件解压到**另一块物理磁盘**。例如恢复电脑内置盘上的文件，可把软件和结果放在外接盘上；同一硬盘的 C、D 两个分区不满足这一要求。镜像恢复可以使用普通工作文件夹。
 
