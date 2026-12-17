@@ -354,6 +354,9 @@ impl Task {
     }
 }
 impl Extraction for Task {
+    fn progressive_length_unknown(&self, index: usize) -> bool {
+        self.progressive_without_length(self.indices[index])
+    }
     fn config(&self) -> &Config {
         &self.guard.config
     }

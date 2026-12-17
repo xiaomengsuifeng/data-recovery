@@ -1,4 +1,16 @@
-# Third-party components in ShiHui 0.3.0rc2
+# Third-party components in ShiHui
+
+The Rust workspace uses the dependencies pinned in [Cargo.lock](rust/Cargo.lock).
+The R11 Windows x64 archive includes `THIRD-PARTY.txt` and the corresponding
+license texts under `licenses/`. The separate offline sources archive contains
+the build inputs for the target. See the [R11 verification record](docs/milestones/62-rust-r11-retirement.md).
+The [MIT license](LICENSE) covers the project's own code.
+
+## Historical distribution 0.3.0rc2
+
+The notices below apply only to the frozen Python distribution and its native
+helper. They are retained for existing copies. Those application sources and
+the old packaging workflow have been removed from the current tree.
 
 Our Python application code in `src/` and our native helper source are provided under the MIT license in `LICENSE`. That license does not replace the licenses of the following components. Upstream library binaries are not patched. The separate FAT32 helper statically links the unchanged TSK library, as described below.
 

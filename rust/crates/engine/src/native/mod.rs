@@ -346,11 +346,11 @@ impl Previews {
         dest: &Path,
         rows: &[u32],
         ids: &[String],
-        limit: u64,
+        options: export::Options,
         stop: Stop,
     ) -> Result<Value> {
         let target = Output::prepare(dest)?;
-        if limit == 0 || limit > i64::MAX as u64 {
+        if options.max_file_bytes == 0 || options.max_file_bytes > i64::MAX as u64 {
             return Err(Error::Bounds);
         }
         if rows.is_empty() || rows.len() != ids.len() {
@@ -377,7 +377,7 @@ impl Previews {
                 &chosen,
                 store.dir.path(),
                 target,
-                limit,
+                options,
                 stop,
             )
         })();
@@ -437,10 +437,17 @@ pub(crate) fn recover(
     dest: &Path,
     ids: &[String],
     selected: bool,
-    limit: u64,
+    options: export::Options,
     stop: Stop,
 ) -> Result<Value> {
-    recover_from_store(&Store::open(path, false)?, dest, ids, selected, limit, stop)
+    recover_from_store(
+        &Store::open(path, false)?,
+        dest,
+        ids,
+        selected,
+        options,
+        stop,
+    )
 }
 
 pub(crate) fn recover_from_store(
@@ -448,11 +455,11 @@ pub(crate) fn recover_from_store(
     dest: &Path,
     ids: &[String],
     selected: bool,
-    limit: u64,
+    options: export::Options,
     stop: Stop,
 ) -> Result<Value> {
     let target = Output::prepare(dest)?;
-    if limit == 0 || limit > i64::MAX as u64 {
+    if options.max_file_bytes == 0 || options.max_file_bytes > i64::MAX as u64 {
         return Err(Error::Bounds);
     }
     let (mut task, chosen) = store.read_snapshot(|s| {
@@ -479,7 +486,7 @@ pub(crate) fn recover_from_store(
         }
         Ok((task, chosen))
     })?;
-    export::batch(&mut task, &chosen, store.dir.path(), target, limit, stop)
+    export::batch(&mut task, &chosen, store.dir.path(), target, options, stop)
 }
 
 pub fn exit_code(v: &Value) -> u8 {

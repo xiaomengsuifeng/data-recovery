@@ -1,4 +1,5 @@
 use super::*;
+use shihui_protocol::desktop::ProgressiveExport;
 use std::path::Path;
 
 fn explain(e: Error) -> &'static str {
@@ -35,6 +36,42 @@ fn explain(e: Error) -> &'static str {
         _ => "操作未完成，请检查镜像、保存目录和文件系统。",
     }
 }
+
+fn export_status(v: &Value) -> (&'static str, bool) {
+    let fallback = v["report_fallback"].as_str();
+    let unknown = v["progressive_length_unknown_count"].as_u64().unwrap_or(0);
+    let skipped = v["progressive_skipped_count"].as_u64().unwrap_or(0);
+    let ok = v["status"] == "completed"
+        && v["failed_count"] == 0
+        && v["partial_count"] == 0
+        && v["skipped_count"] == 0
+        && v["source_verification"] == "unchanged";
+    (
+        if ok && fallback.is_some() {
+            "文件已写出，目标目录报告保存失败。请查看右侧的备用报告位置并核对内容。"
+        } else if ok && unknown > 0 {
+            "导出的渐进式 JPEG 缺少原始长度记录，可能缺失字节。请逐一核对。"
+        } else if ok {
+            "导出完成，文件内容待核对。请在目标目录检查文件和报告。"
+        } else if v["status"] == "source_changed" {
+            explain(Error::SourceChanged)
+        } else if v["status"] == "cancelled" {
+            explain(Error::Cancelled)
+        } else if skipped > 0
+            && v["skipped_count"] == skipped
+            && v["failed_count"] == 0
+            && v["partial_count"] == 0
+            && v["status"] == "completed"
+            && fallback.is_none()
+        {
+            "已跳过缺少原始长度记录的渐进式 JPEG。可先预览，再按 F9 确认是否导出。"
+        } else {
+            "部分损坏或导出未完成，请检查报告中的错误和跳过项。"
+        },
+        !ok || fallback.is_some() || unknown > 0,
+    )
+}
+
 fn directory(p: &Path) -> PathBuf {
     match p.file_name().and_then(|s| s.to_str()) {
         Some(
@@ -479,6 +516,7 @@ impl App {
                         Action::Export {
                             output,
                             max_file_bytes,
+                            progressive: ProgressiveExport::Ask,
                         },
                     )
                 }
@@ -639,7 +677,7 @@ impl App {
         );
         if v["progressive_length_unknown"] == true {
             self.status(
-                "渐进式 JPEG 缺少原始长度记录。即使能预览，也可能缺失字节。",
+                "渐进式 JPEG 缺少原始长度记录。即使能预览，也可能缺失字节。默认跳过导出。",
                 true,
             );
         } else {
@@ -817,14 +855,42 @@ impl App {
                 focus(self.ctrl(FULL_PATH));
                 return;
             }
+            Job::Export if v["status"] == "confirmation_required" => {
+                let count = num(&v["progressive_count"]);
+                let message = format!(
+                    "已选文件中有 {count} 张渐进式 JPEG 缺少原始长度记录。即使预览正常，也可能缺失字节。\n\n是否接受风险，在本次导出中包含这些图片？\n选“否”会跳过这些图片，继续导出其他已选文件。选“取消”将停止整次导出。"
+                );
+                // SAFETY: the owner and both strings live through the modal call.
+                let choice = unsafe {
+                    MessageBoxW(
+                        self.h,
+                        wide(&message).as_ptr(),
+                        wide("确认导出风险").as_ptr(),
+                        MB_YESNOCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING,
+                    )
+                };
+                let progressive = match choice {
+                    IDYES => ProgressiveExport::Allow,
+                    IDNO => ProgressiveExport::Skip,
+                    _ => {
+                        self.status("已取消导出，未写入文件。", false);
+                        self.layout();
+                        return;
+                    }
+                };
+                self.request(
+                    Job::Export,
+                    Action::Export {
+                        output: string(&v["output"]).into(),
+                        max_file_bytes: v["max_file_bytes"].as_u64().unwrap_or(0),
+                        progressive,
+                    },
+                );
+                return;
+            }
             Job::Export => {
                 let path = string(&v["output"]);
                 self.output = Some(path.into());
-                let ok = v["status"] == "completed"
-                    && v["failed_count"] == 0
-                    && v["partial_count"] == 0
-                    && v["skipped_count"] == 0
-                    && v["source_verification"] == "unchanged";
                 self.thumbnail = None;
                 self.set(PANEL, "   导出报告");
                 let fallback = v["report_fallback"].as_str();
@@ -832,28 +898,19 @@ impl App {
                     .map(|p| format!("目标目录报告写入失败，请查看备用报告\r\n{p}"))
                     .unwrap_or_else(|| "请查看 recovery.json 并逐一核对内容。".to_owned());
                 let unknown = v["progressive_length_unknown_count"].as_u64().unwrap_or(0);
-                let warning = if unknown > 0 {
-                    format!("{unknown} 张渐进式 JPEG 缺少原始长度记录，可能缺失字节。\r\n\r\n")
+                let skipped = v["progressive_skipped_count"].as_u64().unwrap_or(0);
+                let warning = if skipped > 0 {
+                    format!("已跳过 {skipped} 张缺少原始长度记录的渐进式 JPEG，仍可预览。\r\n\r\n")
+                } else if unknown > 0 {
+                    format!(
+                        "已按本次确认导出 {unknown} 张渐进式 JPEG，缺少原始长度记录，可能缺失字节。\r\n\r\n"
+                    )
                 } else {
                     String::new()
                 };
                 self.set(DETAILS,&format!("{warning}待核对导出  {} 项\r\n不完整片段  {} 项\r\n失败  {} 项\r\n跳过  {} 项\r\n\r\n{}\r\n\r\n{}",v["exported_unverified_count"],v["partial_count"],v["failed_count"],v["skipped_count"],path,report));
-                self.status(
-                    if ok && fallback.is_some() {
-                        "文件已写出，目标目录报告保存失败。请查看右侧的备用报告位置并核对内容。"
-                    } else if ok && unknown > 0 {
-                        "导出的渐进式 JPEG 缺少原始长度记录，可能缺失字节。请逐一核对。"
-                    } else if ok {
-                        "导出完成，文件内容待核对。请在目标目录检查文件和报告。"
-                    } else if v["status"] == "source_changed" {
-                        explain(Error::SourceChanged)
-                    } else if v["status"] == "cancelled" {
-                        explain(Error::Cancelled)
-                    } else {
-                        "部分损坏或导出未完成，请检查报告中的错误和跳过项。"
-                    },
-                    !ok || fallback.is_some() || unknown > 0,
-                )
+                let (message, warn) = export_status(&v);
+                self.status(message, warn)
             }
             Job::Preview => self.preview(&v),
             _ => self.list(job, &mut v),
@@ -943,6 +1000,48 @@ impl App {
                 self.accept(job, event.data)
             }
             self.page();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn progressive_skip_does_not_hide_other_export_problems() {
+        let mut report = json!({
+            "status": "completed", "source_verification": "unchanged",
+            "failed_count": 0, "partial_count": 0, "skipped_count": 0,
+            "progressive_skipped_count": 0, "progressive_length_unknown_count": 0,
+        });
+        assert!(!export_status(&report).1);
+        report["progressive_length_unknown_count"] = json!(1);
+        let (message, warn) = export_status(&report);
+        assert!(warn && message.contains("可能缺失字节"));
+        report["progressive_length_unknown_count"] = json!(0);
+        report["progressive_skipped_count"] = json!(1);
+        report["skipped_count"] = json!(1);
+        let (message, warn) = export_status(&report);
+        assert!(warn && message.contains("F9"));
+        for (field, value) in [
+            ("failed_count", json!(1)),
+            ("partial_count", json!(1)),
+            ("skipped_count", json!(2)),
+            ("report_fallback", json!("backup.json")),
+        ] {
+            let mut mixed = report.clone();
+            mixed[field] = value;
+            let (message, warn) = export_status(&mixed);
+            assert!(warn && message.contains("错误和跳过项"), "{field}");
+        }
+        for (status, error) in [
+            ("source_changed", Error::SourceChanged),
+            ("cancelled", Error::Cancelled),
+        ] {
+            report["status"] = json!(status);
+            assert_eq!(export_status(&report), (explain(error), true));
         }
     }
 }

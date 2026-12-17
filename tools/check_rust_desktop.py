@@ -14,7 +14,7 @@ from collections import Counter
 from contextlib import contextmanager
 
 from rust_baseline import ROOT, load, save, digest
-from run_desktop_soak import require, assess_resources
+from rust_resources import require, assess_resources
 
 U = C.windll.user32
 G = C.windll.gdi32
@@ -199,7 +199,7 @@ def processes():
 
 
 def resources(app):
-    from run_desktop_soak import MemoryCounters
+    from rust_resources import MemoryCounters
     ps = processes()
     group = {app.p.pid}
     while True:
@@ -255,7 +255,7 @@ def blind(exe, scratch, out):
     from check_rust_native_review import Worker
     from rust_fat_fixtures import batch, entry, exfat, payload
     from fat32_fixture import directory_entry, DATA_SECTOR
-    from test_carving import png
+    from rust_payloads import png
 
     reports = []
     for name, folder, n, count in (("exfat", "usb-full-traversal-20261025/native-full-r2", 10, 36833),
@@ -370,8 +370,7 @@ def stress_window(exe, session, count, cycles, out):
     expected = f"{1:064x}"
     last = f"{((count-1)//37)*37:064x}"
     with desktop(exe) as app:
-        # Same eight second native initialization period and 500 ms samples
-        # as run_desktop_soak, before any session is opened.
+        # Sample every 500 ms for eight seconds before opening a session.
         startup = []
         for _ in range(16):
             startup.append(resources(app))

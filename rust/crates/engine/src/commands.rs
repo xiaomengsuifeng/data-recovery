@@ -18,7 +18,9 @@ recovery scan IMAGE --output NEW [--offset LBA --sector-size N --max-candidates 
 recovery resume-scan SESSION [--output NEW]
 recovery acquire --file IMAGE --output NEW [--block-bytes N --retries N --timeout SECONDS]
 recovery resume-acquire SESSION [--output NEW]
-recovery recover SESSION --destination NEW [--id ID ... | --selected] [--max-file-bytes N]
+recovery recover SESSION --destination NEW [--id ID ... | --selected] [--max-file-bytes N] [--allow-unverified-progressive]
+  Progressive JPEGs without an original length are skipped by default. They may be missing bytes even if the preview opens.
+  A completed recovery with skipped, partial or failed files exits with code 1. Check recovery.json for details.
 recovery verify EXPORT --manifest FILE [--output NEW_FILE]
 recovery validate-fixture FIXTURE --output NEW [--deep-log --deep-png]
 recovery preview SESSION --id ID
@@ -122,6 +124,7 @@ const SWITCHES: &[&str] = &[
     "--deep-office",
     "--reassemble-png",
     "--reassemble-jpeg",
+    "--allow-unverified-progressive",
 ];
 
 impl Flags {
@@ -224,6 +227,9 @@ fn split_args(args: &[String], needs_input: bool) -> Result<(PathBuf, Flags)> {
     while let Some(arg) = iter.next() {
         if arg.starts_with("--") {
             if let Some((k, v)) = arg.split_once('=') {
+                if SWITCHES.contains(&k) {
+                    return Err(Error::Protocol);
+                }
                 rest.extend([k.to_owned(), v.to_owned()]);
             } else {
                 rest.push(arg.clone());
@@ -462,9 +468,12 @@ pub fn run(
             let dest = f.path("--destination")?;
             let ids = std::mem::take(&mut f.ids);
             let selected = f.switches.remove("--selected");
-            let limit = f.number("--max-file-bytes", 1 << 30)?;
+            let mut options = crate::export::Options::safe(f.number("--max-file-bytes", 1 << 30)?);
+            if f.switches.remove("--allow-unverified-progressive") {
+                options.progressive = shihui_protocol::desktop::ProgressiveExport::Allow;
+            }
             f.finish()?;
-            native::recover(&path, &dest, &ids, selected, limit, stop)
+            native::recover(&path, &dest, &ids, selected, options, stop)
         }
         "preview" => {
             if f.ids.len() != 1 {
@@ -610,6 +619,28 @@ mod tests {
             .map(String::from)
             .collect::<Vec<_>>();
         run(cmd, &args, &|| false, |_| Ok(()))
+    }
+
+    #[test]
+    fn progressive_consent_is_an_export_only_switch() {
+        let flag = "--allow-unverified-progressive";
+        assert_eq!(invoke("doctor", flag), Err(Error::Protocol));
+        assert_eq!(
+            invoke("scan", &format!("x --output out {flag}")),
+            Err(Error::Protocol)
+        );
+        for invalid in [
+            format!("{flag} {flag}"),
+            format!("{flag} false"),
+            format!("{flag}=true"),
+            format!("--selected={flag}"),
+            format!("{flag}=--selected"),
+        ] {
+            assert_eq!(
+                invoke("recover", &format!("s --destination out {invalid}")),
+                Err(Error::Protocol)
+            );
+        }
     }
 
     #[test]

@@ -277,7 +277,14 @@ pub(crate) fn fixture(
         if Store::open(&session, false)?.config.sha256 != sha {
             return Err(Error::SourceChanged);
         }
-        let recovered = super::recover(&session, &dest, &[], false, 1 << 30, stop)?;
+        let recovered = super::recover(
+            &session,
+            &dest,
+            &[],
+            false,
+            crate::export::Options::safe(1 << 30),
+            stop,
+        )?;
         if recovered["source_verification"] != "unchanged" {
             return Err(Error::SourceChanged);
         }

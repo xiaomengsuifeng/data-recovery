@@ -179,7 +179,9 @@ fn reject_v5_before_opening_the_image_or_creating_output() {
         Err(Error::Version)
     );
     assert_eq!(
-        recover(&root, &out, &[], false, 512, &|| false),
+        recover(&root, &out, &[], false, export::Options::safe(512), &|| {
+            false
+        }),
         Err(Error::Version)
     );
     assert!(!out.exists());
@@ -307,13 +309,7 @@ fn read_only_archives_do_not_ignore_a_committed_log() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[test]
-fn export_uses_verified_rows_across_a_concurrent_commit() {
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
-    let root = std::env::temp_dir().join(format!("native-snapshot-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let image = root.join("volume.img");
+fn deleted_text_volume() -> Vec<u8> {
     // FAT12 with one deleted file. Its original path is unknown.
     let mut bytes = vec![0u8; 16 * 512];
     bytes[..3].copy_from_slice(&[0xeb, 0x3c, 0x90]);
@@ -323,6 +319,159 @@ fn export_uses_verified_rows_across_a_concurrent_commit() {
     bytes[1050] = 2;
     bytes[1052] = 3;
     bytes[1536..1539].copy_from_slice(b"abc");
+    bytes
+}
+
+#[test]
+fn progressive_export_requires_fresh_consent_and_keeps_normal_files() {
+    use shihui_protocol::desktop::ProgressiveExport::{Allow, Ask, Skip};
+
+    let root = std::env::temp_dir().join(format!("progressive-export-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let image = root.join("volume.img");
+    let session = root.join("session");
+    let mut bytes = deleted_text_volume();
+    // Two 8x8 gray blocks, one zero code per block in each of the DC and AC scans.
+    let mut jpg = vec![255, 216, 255, 219, 0, 67, 0];
+    jpg.extend([1; 64]);
+    jpg.extend([255, 194, 0, 11, 8, 0, 8, 0, 16, 1, 1, 17, 0]);
+    jpg.extend([255, 196, 0, 38]);
+    for table in [0, 16] {
+        jpg.extend([table, 1]);
+        jpg.extend([0; 16]);
+    }
+    for (first, last) in [(0, 0), (1, 63)] {
+        jpg.extend([255, 218, 0, 8, 1, 1, 0, first, last, 0, 63]);
+    }
+    jpg.extend([255, 217]);
+    bytes[2048..2048 + jpg.len()].copy_from_slice(&jpg);
+    std::fs::write(&image, bytes).unwrap();
+    let options = Options {
+        image,
+        sector: 512,
+        limit: 10,
+        jpeg: true,
+        ..Options::default()
+    };
+    let stop = &|| false;
+    scan(&session, options, None, stop, |_| Ok(())).unwrap();
+    let mut preview = Previews::open(&session, stop).unwrap();
+    assert_eq!(preview.ids.len(), 2);
+    let id = shihui_core::hex(&preview.ids[1]);
+    assert_eq!(
+        preview.preview(&id, stop).unwrap()["progressive_length_unknown"],
+        true
+    );
+    let store = Store::open(&session, false).unwrap();
+    let out = root.join("first");
+    // Cancel after counting the JPEG, before the next row or any output.
+    let (mut indices, mut chosen) = store.candidates_where(|_| true).unwrap();
+    indices.reverse();
+    chosen.reverse();
+    assert_eq!(chosen[0].id, id);
+    preview.task.indices = indices;
+    let polled = std::cell::Cell::new(false);
+    assert_eq!(
+        export::batch(
+            &mut preview.task,
+            &chosen,
+            &session,
+            Output::prepare(&out).unwrap(),
+            export::Options {
+                max_file_bytes: 512,
+                progressive: Ask,
+            },
+            &|| polled.replace(true),
+        ),
+        Err(Error::Cancelled)
+    );
+    assert!(!out.exists());
+    preview.task.indices.clear();
+    let mut export = |progressive, max_file_bytes, path: &Path| {
+        preview
+            .export_rows(
+                &store,
+                path,
+                &[2],
+                std::slice::from_ref(&id),
+                export::Options {
+                    max_file_bytes,
+                    progressive,
+                },
+                stop,
+            )
+            .unwrap()
+    };
+    assert_eq!(export(Ask, 512, &out)["progressive_count"], 1);
+    assert!(!out.exists());
+    let accepted = export(Allow, jpg.len() as u64, &out);
+    assert_eq!(accepted["progressive_length_unknown_count"], 1);
+    let report = |p: &Path| -> Value {
+        serde_json::from_slice(&std::fs::read(p.join("recovery.json")).unwrap()).unwrap()
+    };
+    let first = report(&out);
+    let row = &first["results"][0];
+    assert_eq!(row["status"], "exported_unverified");
+    assert_eq!(
+        std::fs::read(out.join(row["saved_path"].as_str().unwrap())).unwrap(),
+        jpg
+    );
+    for policy in [Ask, Allow] {
+        let dest = root.join(format!("limit-{policy:?}"));
+        let limited = export(policy, 3, &dest);
+        assert_eq!(limited["status"], "completed");
+        assert_eq!(limited["skipped_count"], 1);
+        assert_eq!(limited["progressive_skipped_count"], 0);
+        assert_eq!(
+            report(&dest)["results"][0]["warnings"],
+            json!(["max_file_bytes"])
+        );
+    }
+    let again = root.join("again");
+    assert_eq!(export(Skip, 512, &again)["progressive_skipped_count"], 1);
+    assert_eq!(
+        std::fs::read_dir(again.join("files/_unknown"))
+            .unwrap()
+            .count(),
+        0
+    );
+    drop(store);
+    drop(preview);
+
+    let mixed = root.join("mixed");
+    let summary = recover(
+        &session,
+        &mixed,
+        &[],
+        false,
+        export::Options::safe(512),
+        stop,
+    )
+    .unwrap();
+    assert_eq!(exit_code(&summary), 1);
+    assert_eq!(summary["exported_unverified_count"], 1);
+    assert_eq!(summary["progressive_skipped_count"], 1);
+    assert_eq!(summary["progressive_length_unknown_count"], 0);
+    let rows = &report(&mixed)["results"];
+    assert_eq!(
+        std::fs::read(mixed.join(rows[0]["saved_path"].as_str().unwrap())).unwrap(),
+        b"abc"
+    );
+    assert_eq!(rows[1]["status"], "skipped");
+    assert_eq!(rows[1]["skip_reason"], "progressive_length_unknown");
+    assert!(rows[1]["saved_path"].is_null() && rows[1]["sha256"].is_null());
+    assert_eq!(rows[1]["actual_size"], 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn export_uses_verified_rows_across_a_concurrent_commit() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    let root = std::env::temp_dir().join(format!("native-snapshot-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let image = root.join("volume.img");
+    let bytes = deleted_text_volume();
     std::fs::write(&image, bytes).unwrap();
     let options = Options {
         image,
@@ -372,7 +521,15 @@ fn export_uses_verified_rows_across_a_concurrent_commit() {
             ).unwrap();
             false
         };
-        let report = recover(&session, &output, ids, selected, 512, &concurrent_commit).unwrap();
+        let report = recover(
+            &session,
+            &output,
+            ids,
+            selected,
+            export::Options::safe(512),
+            &concurrent_commit,
+        )
+        .unwrap();
         assert_eq!(report["exported_unverified_count"], 1);
         let result: Value =
             serde_json::from_slice(&std::fs::read(output.join("recovery.json")).unwrap()).unwrap();

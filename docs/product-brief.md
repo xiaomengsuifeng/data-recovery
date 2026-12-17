@@ -1,4 +1,10 @@
-# 第一版产品范围与开发前决策
+# 拾回产品范围
+
+当前主线为 Rust R11。首发目标是 Windows 本地误删文件恢复，候选包只开放文件镜像。产品源码和测试状态见[项目入口](../README.md)和[内部复验](milestones/62-rust-r11-retirement.md)。实体盘操作和对外切换均待验收。
+
+## 历史产品决策
+
+以下为 0.3.0rc2 的设计和当时的能力记录。旧应用源码已移除，历史功能不代表当前候选包可用。
 
 更新日期：2026-10-28。本项目采用开源模式，面向 Windows 普通用户的误删文件恢复任务。当前 0.3.0rc2 支持 NTFS/exFAT/FAT12/16/32 元数据恢复及镜像 PNG/JPEG/Office 内容扫描、有界 PNG/JPEG 重组、只读镜像采集和中断续接。新增 FAT12/16、FAT32 备用引导只读解释与 PNG 两片段重组的范围、独立验证及交付记录见 [FAT 扩展说明](milestones/27-fat-extensions.md)，最终包内验收以 ZIP 旁的外置报告为准。历史残留簇链、活动 FAT 与大簇支持见 [FAT32 增强说明](milestones/26-fat32-enhanced-recovery.md)，此前实盘包见 [FAT32 实盘与便携包验收](milestones/23-fat32-usb-portable-package.md)。
 

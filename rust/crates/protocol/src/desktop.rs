@@ -8,6 +8,16 @@ use std::path::PathBuf;
 // Desktop jobs gained mandatory resource limits and a separate location request.
 pub const VERSION: u32 = 2;
 
+/// Applies only to this export. No consent is stored in the session.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressiveExport {
+    #[default]
+    Skip,
+    Ask,
+    Allow,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Filter {
@@ -78,6 +88,8 @@ pub enum Action {
     Export {
         output: PathBuf,
         max_file_bytes: u64,
+        #[serde(default)]
+        progressive: ProgressiveExport,
     },
     Cancel,
 }
@@ -101,4 +113,34 @@ pub struct Event {
     pub done: bool,
     pub data: Value,
     pub error: Option<Error>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_explicit_allow_grants_progressive_export() {
+        let mut request = json!({"op":"export", "output":"dest", "max_file_bytes":4096});
+        assert!(matches!(
+            serde_json::from_value::<Action>(request.clone()),
+            Ok(Action::Export {
+                progressive: ProgressiveExport::Skip,
+                ..
+            })
+        ));
+        for invalid in [json!(null), json!(true), json!("yes"), json!(1)] {
+            request["progressive"] = invalid;
+            assert!(serde_json::from_value::<Action>(request.clone()).is_err());
+        }
+        request["progressive"] = json!("allow");
+        assert!(matches!(
+            serde_json::from_value::<Action>(request),
+            Ok(Action::Export {
+                progressive: ProgressiveExport::Allow,
+                ..
+            })
+        ));
+    }
 }

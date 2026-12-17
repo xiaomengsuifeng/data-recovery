@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use shihui_core::{Error, Result, hex};
 use shihui_platform::{Directory, Output, check_name};
+use shihui_protocol::desktop::ProgressiveExport;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
@@ -86,6 +87,9 @@ pub(crate) fn reread(dir: &Directory, name: &str) -> Result<(u64, String)> {
 // The common writer owns name allocation, syncing, read-back and reporting.
 // Backends are responsible for binding a candidate to the verified source.
 pub(crate) trait Extraction {
+    fn progressive_length_unknown(&self, _index: usize) -> bool {
+        false
+    }
     fn full_hashes(&self) -> Option<u64> {
         None
     }
@@ -139,14 +143,48 @@ fn write_one(
     Ok(())
 }
 
+pub(crate) struct Options {
+    pub max_file_bytes: u64,
+    pub progressive: ProgressiveExport,
+}
+
+impl Options {
+    pub fn safe(max_file_bytes: u64) -> Self {
+        Self {
+            max_file_bytes,
+            progressive: ProgressiveExport::Skip,
+        }
+    }
+}
+
 pub(crate) fn batch(
     scan: &mut impl Extraction,
     candidates: &[Candidate],
     session: &Path,
     target: Output,
-    limit: u64,
+    options: Options,
     stop: &dyn Fn() -> bool,
 ) -> Result<Value> {
+    let limit = options.max_file_bytes;
+    // Ask only about selected, writable-size candidates, before creating any
+    // output. The follow-up request goes through normal source and ID checks.
+    if options.progressive == ProgressiveExport::Ask {
+        let mut count = 0;
+        for (i, c) in candidates.iter().enumerate() {
+            if stop() {
+                return Err(Error::Cancelled);
+            }
+            if c.size <= limit && scan.progressive_length_unknown(i) {
+                count += 1;
+            }
+        }
+        if count > 0 {
+            return Ok(
+                json!({"status":"confirmation_required","progressive_count":count,
+                "max_file_bytes":limit}),
+            );
+        }
+    }
     let (dirs, mut files) = plan(candidates, |i| scan.fragment(i));
     for (i, path) in files.iter_mut().enumerate() {
         if let Some(name) = scan.file_name(i) {
@@ -163,6 +201,7 @@ pub(crate) fn batch(
     let (mut failed, mut skipped, mut exported) = (0, 0, 0);
     let mut partial = 0;
     let mut progressive_without_length = 0;
+    let mut progressive_skipped = 0;
     let mut trouble = None;
     let mut rejected = BTreeMap::new();
     for dir in dirs {
@@ -186,6 +225,7 @@ pub(crate) fn batch(
             row["code_page"] = json!(scan.config().code_page);
         }
         scan.describe(index, &mut row);
+        let unknown = scan.progressive_length_unknown(index);
         let failure = relative
             .match_indices('/')
             .find_map(|(end, _)| rejected.get(&relative[..end]));
@@ -193,6 +233,11 @@ pub(crate) fn batch(
             skipped += 1;
             row["status"] = json!("skipped");
             row["warnings"] = json!(["max_file_bytes"]);
+        } else if unknown && options.progressive != ProgressiveExport::Allow {
+            skipped += 1;
+            progressive_skipped += 1;
+            row["status"] = json!("skipped");
+            row["skip_reason"] = json!("progressive_length_unknown");
         } else if let Some(e) = failure {
             failed += 1;
             row["warnings"] = json!([e]);
@@ -207,10 +252,7 @@ pub(crate) fn batch(
             row["status"] = json!("partial");
         } else {
             exported += 1;
-            if row["warnings"]
-                .as_array()
-                .is_some_and(|warnings| warnings.iter().any(|w| w == "progressive_length_unknown"))
-            {
+            if unknown {
                 progressive_without_length += 1;
             }
         }
@@ -234,6 +276,7 @@ pub(crate) fn batch(
         "source_error":checked.err(),"session":session,"destination":root.path(),
         "selected_count":candidates.len(),"processed_count":results.len(),"exported_unverified_count":exported,
         "progressive_length_unknown_count":progressive_without_length,
+        "progressive_skipped_count":progressive_skipped,
         "failed_count":failed,"partial_count":partial,"skipped_count":skipped,"error":trouble,
         "integrity_note":"Extraction and a computed SHA-256 do not prove original content."});
     report["results"] = Value::Array(results);
@@ -461,7 +504,7 @@ mod tests {
             &files,
             &path,
             Output::prepare(&dest).unwrap(),
-            u64::MAX,
+            Options::safe(u64::MAX),
             &|| false,
         )
         .unwrap();

@@ -2,7 +2,7 @@
 import ctypes as c
 from ctypes import wintypes as w
 
-from run_desktop_soak import MemoryCounters
+from rust_resources import MemoryCounters
 
 memory = c.WinDLL("kernel32", use_last_error=True).K32GetProcessMemoryInfo
 memory.restype = w.BOOL

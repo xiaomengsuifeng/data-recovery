@@ -1,4 +1,10 @@
-# 在 Windows 11 生成并验证 NTFS / exFAT 恢复样本
+# Windows 11 文件镜像验收
+
+当前 Rust 内部验收使用[第 62 号里程碑](milestones/62-rust-r11-retirement.md)的离线检查包。先核对 SHA-256，在独立断网的 Windows 11 x64 主机完整解压到新短路径，按包内 `START-HERE.txt` 执行。使用普通账户和随包镜像，无需接入设备或提升权限。`-LocalIsolation` 仅用于开发机演练，不能签署独立验收。
+
+## 历史 NTFS 和 exFAT 样本制作说明
+
+以下仅记录旧版本的 VHD 夹具来源和试验方法。旧应用和部分配套脚本已移除。请勿把这些历史命令用于 R11 验收或个人设备。
 
 本页维护隔离 VHD 工作流。2026-10-25 新增的专用物理 USB 工作流见 [USB 实盘验收](milestones/20-physical-usb-validation.md)，后续完整搜索见[目录遍历与 R4 验收](milestones/21-complete-directory-traversal.md)，仅适用于所有者明确允许清空的测试盘。
 

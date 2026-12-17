@@ -107,7 +107,7 @@ def run_package_case(kind, image, folder):
     from recovery_core.preview import preview
     from recovery_core.tsk import Tsk
     sys.path.append(str(ROOT / "tools"))
-    from run_desktop_soak import process_resources
+    from rust_resources import process_resources
 
     check(Path(service.__file__).resolve() == PACKAGE / "src/recovery_core/service.py", "wrong engine")
     backend = Tsk(PACKAGE / "vendor/tsk/bin", timeout=120)

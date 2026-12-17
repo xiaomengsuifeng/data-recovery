@@ -186,15 +186,20 @@ impl Worker {
             Action::Export {
                 output,
                 max_file_bytes,
+                progressive,
             } => {
+                let options = crate::export::Options {
+                    max_file_bytes,
+                    progressive,
+                };
                 let v = self.view.as_ref().ok_or(Error::InvalidSession)?;
                 let (rows, ids) = v.ids(stop)?;
                 crate::commands::validate_ids(&ids)?;
                 let store = v.store()?;
                 let mut report = if let Some(session) = &mut self.previews {
-                    session.export_rows(store, &output, &rows, &ids, max_file_bytes, stop)?
+                    session.export_rows(store, &output, &rows, &ids, options, stop)?
                 } else {
-                    native::recover_from_store(store, &output, &ids, false, max_file_bytes, stop)?
+                    native::recover_from_store(store, &output, &ids, false, options, stop)?
                 };
                 report["output"] = json!(output);
                 Ok(report)

@@ -114,7 +114,7 @@ $env:PYTHONPATH = 'src;tests;.'
 & $python -B -X utf8 tools/native/test_fat32_io.py --harness artifacts/fat-next-native-20261028/io-test/test-fat32-io.exe --result "$out/native-io.json"
 ```
 
-旧版故障测试依赖匹配 `build-manifest.json` 的独立测试程序，本机核对其摘要为 `42d651cdac909249d64f8dc8520a45a4befdfce0238a497883c0c9080769f10c`。缺少该程序时按[原生测试说明](../../tools/native/README.md)准备。下列离线命令需要已缓存的锁定依赖，首次可在 `rust/` 执行 `cargo fetch --locked`。
+旧版故障测试依赖匹配 `build-manifest.json` 的独立测试程序，本机核对其摘要为 `42d651cdac909249d64f8dc8520a45a4befdfce0238a497883c0c9080769f10c`。缺少该程序时按[原生测试说明](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/native/README.md)准备。下列离线命令需要已缓存的锁定依赖，首次可在 `rust/` 执行 `cargo fetch --locked`。
 
 ```powershell
 Push-Location rust

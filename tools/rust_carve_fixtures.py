@@ -9,11 +9,7 @@ from rust_fat_fixtures import exfat
 sys.path.insert(0, str(ROOT/"tests"))
 from fat32_carving_fixture import jpeg_bytes, office_bytes, png_bytes
 from legacy_fat_fixture import create_fixture as legacy, set_entry
-from test_carving import chunk, png
-from test_jpeg import qt_jpeg, segment
-from test_png_fragments import original
-from test_ooxml import archive, changed, parts
-from test_ooxml_index import overlapping_archives
+from rust_payloads import archive, changed, chunk, original, overlapping_archives, parts, png, qt_jpeg, segment
 
 
 def sha(data):

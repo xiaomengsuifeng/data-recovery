@@ -1,4 +1,10 @@
-# 自动测试与覆盖矩阵
+# 拾回自动测试与覆盖矩阵
+
+当前 Rust 工作区的格式检查、两组 Clippy、全特性 Release 测试和默认构建步骤见[开发说明](development.md)。[验收手册](plans/2026-12-15-rust-acceptance.md)规定样本、计分口径和通过条件。[第 62 号里程碑](milestones/62-rust-r11-retirement.md)记录解压包 D1 至 D6、本机桌面、JPEG 导出和离线重建结果。
+
+## 旧版本覆盖记录
+
+以下为冻结的 0.3.0rc2 历史记录。旧版测试和打包脚本已移除，下列命令仅对应当时的源码，覆盖率不能用于评价 Rust 版。
 
 第 42 轮集中修复与严格源码/新包验收见[软件收尾记录](milestones/42-comprehensive-software-closeout.md)。新增 `test_jpeg_tail_capacity.py`、`test_preview_text_boundaries.py`、`test_preview_zip_budget.py`、`test_runtime_downloads.py`、`test_exfat_warning_budget.py`、`test_ntfs_log_batch.py`，并扩展发布场景绑定回归。以下“尚未重新打包”描述对应历史轮次当时的状态，第 36–42 轮统一进入本次新包；最终包结果以 ZIP 旁同名报告为准。
 

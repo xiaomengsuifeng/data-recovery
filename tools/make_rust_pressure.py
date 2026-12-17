@@ -5,15 +5,13 @@ import os
 from pathlib import Path
 import shutil
 import struct
-import sys
 
-from rust_baseline import ROOT, check, digest, save
+from rust_baseline import check, digest, save
 
 GIB = 1024 ** 3
 
 
 def generate(output: Path, gib: int):
-    from recovery_core.filesystems import fat32_geometry
     check(gib in (8, 128), "only the agreed D3 sizes")
     check(shutil.disk_usage(output.parent).free >= (gib + 8) * GIB, "not enough free space")
     total = gib * GIB // 512
@@ -49,15 +47,21 @@ def generate(output: Path, gib: int):
         stream.flush()
         os.fsync(stream.fileno())
     check(output.stat().st_size == gib * GIB and digest(output) == expected.hexdigest(), "readback")
-    geom = fat32_geometry(output, 0, 512)
-    check(geom.sectors == total and geom.cluster_size == 32768, "geometry")
+    with output.open("rb") as stream:
+        boot = stream.read(512)
+        stream.seek(6 * 512)
+        check(boot == stream.read(512) and boot[510:] == b"\x55\xaa", "boot sector")
+    sector, per_cluster, reserved, copies = struct.unpack_from("<HBHB", boot, 11)
+    sectors, fat_sectors = struct.unpack_from("<II", boot, 32)
+    check((sector, per_cluster, reserved, copies) == (512, 64, 32, 2) and sectors == total, "geometry")
+    clusters = (sectors - reserved - copies * fat_sectors) // per_cluster
+    check(65525 <= clusters < 0x0ffffff5 and (clusters + 2) * 4 <= fat_sectors * sector, "FAT size")
     return {"file": output.name, "sha256": expected.hexdigest(), "bytes": gib * GIB,
-            "seed": "shihui-D3-v1", "sector": 512, "offset": 0, "clusters": geom.cluster_count,
+            "seed": "shihui-D3-v1", "sector": 512, "offset": 0, "clusters": clusters,
             "expected_targets": 0, "purpose": "I/O only, synthetic repeating 4 MiB data", "readback": True}
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(ROOT / "src"))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="New directory")
     parser.add_argument("--gib", type=int, choices=(8, 128), required=True)

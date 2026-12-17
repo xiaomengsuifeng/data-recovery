@@ -8,21 +8,39 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
+import subprocess
 
-from PIL import Image, ImageFile
-from run_rust_pairs import invoke
+from run_rust_pairs import TIMEOUT, invoke
 from rust_baseline import check, digest, load, save
 from rust_fat_fixtures import entry, exfat
 
 HISTORICAL = "r10-native-stage9-unique-1217-9a6cade3"
 PAIR_DIGEST = "591d4725d43747e36788f83c669938b52574be0f1d01d7c5a691c295cba387c2"
-# Keep the residual risks visible. A stricter validator may reject more of
-# these, but no other damaged file in the frozen cohort may be exported.
+# Even with explicit consent, no additional damaged image in this cohort may pass.
 KNOWN_UNANCHORED = {0, 2, 9, 14, 18}
 OVERWRITE = "7ac23adaadd733356bf41b3b763d2932be42b9b9998ea48107ceb5e0101974d5"
 
 
+def recover_with_consent(program, target):
+    dest = target / "consented"
+    argv = [str(program), "recover", str(target / "scan"), "--destination", str(dest),
+            "--allow-unverified-progressive"]
+    try:
+        subprocess.run(argv, check=True, capture_output=True, timeout=TIMEOUT)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        stdout = getattr(exc, "stdout", None) or b""
+        stderr = getattr(exc, "stderr", None) or b""
+        save(target / "failed.json", [dict(
+            argv=argv, code=getattr(exc, "returncode", None), error=str(exc),
+            stdout=stdout.decode("utf-8", "replace"), stderr=stderr.decode("utf-8", "replace"),
+        )])
+        raise
+    return dest
+
+
 def compare(engine, reference, overwritten, scratch, seed):
+    from PIL import Image, ImageFile
+
     check(digest(overwritten) == OVERWRITE, "wrong cross-file fixture")
     # Progressive encoding with restart markers needs a buffer for a full scan.
     ImageFile.MAXBLOCK = max(ImageFile.MAXBLOCK, 2 << 20)
@@ -37,24 +55,46 @@ def compare(engine, reference, overwritten, scratch, seed):
 
     def run(folder, image, expected=None, anchored=False):
         result = {"image": digest(image)}
+        risky = expected is not None and not anchored
         for arm, program in arms.items():
             target = folder / arm
             invoke(program, image, target, arm, result["image"])
-            report = load(target / "export/recovery.json")
+            dest = target / "export"
+            report = load(dest / "recovery.json")
             rows = report["results"]
+            if arm == "combined":
+                skipped = len(rows) if risky else 0
+                check(report["progressive_skipped_count"] == report["skipped_count"] == skipped, dest)
+                check(report["progressive_length_unknown_count"] == 0, dest)
+                check(report["exported_unverified_count"] == len(rows) - skipped, dest)
+                if risky:
+                    check(not any(p.is_file() for p in (dest / "files").rglob("*")), dest)
+                    for row in rows:
+                        check(row["status"] == "skipped" and row["saved_path"] is None
+                              and row["actual_size"] == 0 and row["sha256"] is None
+                              and row["skip_reason"] == "progressive_length_unknown"
+                              and "progressive_length_unknown" in row["warnings"], row)
+                    result["skipped"] = [r["candidate_id"] for r in rows]
+                    result[arm] = []
+                    # Exercise the same scan without weakening any of the decoder checks.
+                    dest = recover_with_consent(program, target)
+                    report = load(dest / "recovery.json")
+                    rows = report["results"]
+                    check(report["status"] == "completed" and report["source_verification"] == "unchanged"
+                          and report["progressive_skipped_count"] == report["skipped_count"] == 0
+                          and report["progressive_length_unknown_count"] == len(rows)
+                          and [r["candidate_id"] for r in rows] == result["skipped"], dest)
             for row in rows:
                 check(row["status"] == "exported_unverified" and row["saved_path"], row)
-                path = (target / "export" / row["saved_path"]).resolve(strict=True)
-                check(path.is_relative_to(target / "export") and digest(path) == row["sha256"], path)
+                path = (dest / row["saved_path"]).resolve(strict=True)
+                check(path.is_relative_to(dest) and digest(path) == row["sha256"], path)
                 if expected is not None:
                     check(path.read_bytes() == expected, path)
                     if arm == "combined":
                         check(("progressive_length_unknown" in row["warnings"]) != anchored, row)
                         check(("deleted_length_hint" in row["warnings"]) == anchored, row)
-            if arm == "combined":
-                count = len(rows) if expected is not None and not anchored else 0
-                check(report["progressive_length_unknown_count"] == count, target)
-            result[arm] = [r["sha256"] for r in rows]
+            result["consented" if arm == "combined" and risky else arm] = [r["sha256"] for r in rows]
+        check(digest(image) == result["image"], "source changed after re-export")
         return result
 
     cross = run(scratch / "cross", overwritten)
@@ -91,12 +131,14 @@ def compare(engine, reference, overwritten, scratch, seed):
             path.write_bytes(disk)
             result = run(folder / name, path, raw, length)
             record["cases"][name] = result
-            if name.startswith("clean"):
+            if name == "clean":
                 check(result["combined"] == [record["sha256"]], path)
+            elif name == "clean_unanchored":
+                check(not result["combined"] and result["consented"] == [record["sha256"]], path)
             elif name == "unanchored":
-                check(len(result["combined"]) <= 1, path)
+                check(not result["combined"] and len(result["consented"]) <= 1, path)
             else:
-                check(not result["combined"], path)
+                check(not result["combined"] and not result.get("consented"), path)
         return record
 
     with ThreadPoolExecutor(3) as pool:
@@ -104,12 +146,13 @@ def compare(engine, reference, overwritten, scratch, seed):
     if seed == HISTORICAL:
         key = "".join(t["sha256"] + t["missing"] for t in rows)
         check(hashlib.sha256(key.encode()).hexdigest() == PAIR_DIGEST, "different JPEG encoding")
-    totals = {k: {a: [r["id"] for r in rows if r["cases"][k][a]] for a in arms}
-              for k in rows[0]["cases"]}
+    totals = {k: {a: [r["id"] for r in rows if r["cases"][k][a]]
+                  for a in (*arms, "consented") if a in case}
+              for k, case in rows[0]["cases"].items()}
     save(scratch / "results.json", dict(seed=seed, engine=digest(engine), previous=digest(reference),
                                        cross=cross, totals=totals, rows=rows))
     if seed == HISTORICAL:
-        new_losses = set(totals["unanchored"]["combined"]) - KNOWN_UNANCHORED
+        new_losses = set(totals["unanchored"]["consented"]) - KNOWN_UNANCHORED
         check(not new_losses, f"new one-byte losses exported: {sorted(new_losses)}")
     print({k: [len(x) for x in v.values()] for k, v in totals.items()})
 

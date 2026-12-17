@@ -4,7 +4,11 @@
 
 **2026-12-17 更新**　[R10 原生引擎复验](../milestones/56-rust-r10-native.md)只接受当前版本的扫描会话，取消开发期分支和 Python 会话导入。原镜像可重新扫描。历次里程碑按当时版本留存，默认入口尚未切换。
 
-**R11 本机复验**　[第 59 号里程碑](../milestones/59-rust-r11-safety.md)记录 v6 内部快照的本机隔离检查、只读会话和 JPEG 复验。历史回归和新增留出样本分开计分。干净机验收、专项领先和默认入口切换均未签署。
+**R11 本机复验**　[第 59 号里程碑](../milestones/59-rust-r11-safety.md)记录 v6 内部快照。[第 60 号里程碑](../milestones/60-rust-r11-candidate.md)记录提交 `20fe9c2` 的解压实测、离线重建、回退演练、P6 实测及 P7 双版本预跑。两组既有 JPEG 样本按回归计分。独立干净机、原始排序镜像、真人结果和实物设备待验，暂不签署切换。
+
+**R11 渐进式 JPEG**　按[第 61 号里程碑](../milestones/61-rust-r11-jpeg.md)分别统计默认跳过和明确同意后的实际写出。缺少长度时，检查预览、混合选择、取消、单次同意和下次重新确认。缺字节图即使能打开也不计成功。离线验收包新增 7 次导出检查，本机记录不能代签独立验收。
+
+**R11 清理复验**　[第 62 号里程碑](../milestones/62-rust-r11-retirement.md)记录移除旧版产品源码后的重新构建和验收。旧实现只通过冻结包参加对照。独立生成器、验证器和本机历史记录继续用于复核。
 
 本手册把三个问题分开判定。迁移有没有损失能力，用户是否能更快找回正确文件，在新的困难样本上能否恢复更多原件。每项都要附输入、环境、测量方法和原始证据。
 
@@ -58,7 +62,7 @@
 
 | 故障位置 | 预期行为 |
 |---|---|
-| 源与设备 | 空源、短读、无进展、超时、权限不足、卷消失、同盘异分区、换盘、卷重建和拓扑不明。禁止误写，源变化停止。复用现有 [FAT32 读取故障集](../../tools/native/README.md)的 51 项行为。 |
+| 源与设备 | 空源、短读、无进展、超时、权限不足、卷消失、同盘异分区、换盘、卷重建和拓扑不明。禁止误写，源变化停止。复用现有 [FAT32 读取故障集](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/native/README.md)的 51 项行为。 |
 | 完整性 | 保持长度和修改时间不变，分别改变内容、相关元数据、位图、无关块和采集范围。变更只作用于合成副本。依赖区间被改必须拒绝，无关修改不能获得全盘未变结论。 |
 | 采集 | 在块写入前、短写后、落盘后登记前、登记后通知前中断。重启后无虚假成功，已登记区间复验，坏区重试后关联旧候选失效。 |
 | 索引与消息 | 锁冲突、异常帧、过大帧、重复请求、未知版本、结果乱序、客户端断开、数据库满盘和损坏。无重复导出、无限重试或越过未完成工作的游标。 |
@@ -70,16 +74,16 @@
 
 **R10 起的版本约束**　原 D6 的历史会话导入用例单独留档，不再作为现行功能，也不计作通过。必须验证旧任务无法导入、重开、续扫或用于导出，失败不生成恢复文件，不改变旧目录。当前版本的正常重开、取消续扫和报告独立核验仍须通过。
 
-按 [CLI 现有参数](../../src/recovery_core/cli.py)建立八条命令的输入输出快照。覆盖有效调用、空选择、非法单位、边界大小、未知选项、取消与部分结果。忽略允许变化的时间、临时路径和随机 ID，保留身份之间的引用关系。所有差异逐字段解释。
+按 [CLI 现有参数](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/src/recovery_core/cli.py)建立八条命令的输入输出快照。覆盖有效调用、空选择、非法单位、边界大小、未知选项、取消与部分结果。忽略允许变化的时间、临时路径和随机 ID，保留身份之间的引用关系。所有差异逐字段解释。
 
-分别处理完整、取消、损坏、过期、来源变更和版本不符的 `session.json`、`scan-progress.json`、`acquisition.json`、`recovery.json`。原目录文件清单与摘要在操作前后必须相同。原生验证器和[独立旧验证器](../../src/recovery_core/verification.py)都必须从导出目录重新读字节。若判定不同，定位到具体目标和字节范围，不能取较高结果。
+分别处理完整、取消、损坏、过期、来源变更和版本不符的 `session.json`、`scan-progress.json`、`acquisition.json`、`recovery.json`。原目录文件清单与摘要在操作前后必须相同。原生验证器和[独立旧验证器](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/src/recovery_core/verification.py)都必须从导出目录重新读字节。若判定不同，定位到具体目标和字节范围，不能取较高结果。
 
 ### D7　交互、资源与用户任务
 
 历史会话只用于检查拒绝及原件未变。盲排序原目标仍须在对应授权镜像上重新建立当前版任务并测量。合成镜像的等量排序单列，不能替代原盲测。
 
 - 在历史 exFAT 和 FAT32 对应镜像上重扫并盲排序。记录指定目标首次出现位置、末个目标排名、错误折叠和有效空文件保留情况。增加真实有效但无原路径的非空目标，防止排序只适配已知两组。
-- 从[现有原生窗口流程](../../tools/run_desktop_acceptance.py)和[稳定性验证](../../tools/run_desktop_soak.py)提取用户行为。覆盖 1240 × 830 及较小窗口、四档缩放、长中文路径、键盘选择、切换任务、撤销筛选、取消、重开、错误、权限拒绝和连续预览。
+- 从[现有原生窗口流程](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/run_desktop_acceptance.py)和[稳定性验证](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/run_desktop_soak.py)提取用户行为。覆盖 1240 × 830 及较小窗口、四档缩放、长中文路径、键盘选择、切换任务、撤销筛选、取消、重开、错误、权限拒绝和连续预览。
 - 真实用户测试招募至少 10 名未参与开发的人，每人完成文档、照片和误删目录三项任务。两个版本使用难度匹配的不同样本，顺序交叉。不给答案路径、引导点击或隐式预选。只使用已获准的测试材料，结果匿名统计。
 
 ### D8　实物设备和交付环境
@@ -154,10 +158,10 @@
 
 | 验证目的 | 对照入口 |
 |---|---|
-| 旧版测试与参数用例 | [测试矩阵](../test-matrix.md)、[运行工具](../../tools/run_automated_tests.py)及 [Windows 样本说明](../windows-testing.md) |
-| 内容与片段 | [扩展验收](../../tools/run_extended_acceptance.py)、[FAT32 深扫](../../tools/run_fat32_carving_acceptance.py)、[FAT 扩展](../../tools/run_fat_extensions_acceptance.py) |
-| 资源与性能 | [JPEG 扫描](../../tools/benchmark_jpeg_scan.py)、[位图](../../tools/benchmark_bitmap.py)、[候选内存](../../tools/benchmark_candidate_memory.py)、[批量旧日志](../../tools/benchmark_ntfs_log_batch.py) |
-| 桌面与交付 | [窗口验收](../../tools/run_desktop_acceptance.py)、[稳定性](../../tools/run_desktop_soak.py)、[发行包验收](../../tools/run_package_acceptance.py) |
+| 旧版测试与参数用例 | [测试矩阵](../test-matrix.md)、[运行工具](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/run_automated_tests.py)及 [Windows 样本说明](../windows-testing.md) |
+| 内容与片段 | [扩展验收](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/run_extended_acceptance.py)、[FAT32 深扫](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/run_fat32_carving_acceptance.py)、[FAT 扩展](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/run_fat_extensions_acceptance.py) |
+| 资源与性能 | [JPEG 扫描](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/benchmark_jpeg_scan.py)、[位图](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/benchmark_bitmap.py)、[候选内存](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/benchmark_candidate_memory.py)、[批量旧日志](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/benchmark_ntfs_log_batch.py) |
+| 桌面与交付 | [窗口验收](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/run_desktop_acceptance.py)、[稳定性](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/run_desktop_soak.py)、[发行包验收](https://github.com/xiaomengsuifeng/data-recovery/blob/20fe9c2adce597e2be29b822334bca1b2f9a67d2/tools/run_package_acceptance.py) |
 
 ### 交付证据
 
