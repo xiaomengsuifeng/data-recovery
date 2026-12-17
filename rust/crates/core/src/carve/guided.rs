@@ -38,6 +38,36 @@ impl Claims {
     }
 }
 
+// Two deleted entries can be laid out A1 B1 A2 B2. Never choose by decoder
+// score or by iteration order. Both cuts must meet another extent exactly,
+// and there must be just one disjoint solution across the two complete sets.
+fn interleaved(groups: &[Vec<Found>]) -> Option<[&Found; 2]> {
+    let [a, b] = groups else { return None };
+    if a.len() < 2 || b.len() < 2 || a.len().checked_mul(b.len())? > MAX_PAIRS as usize {
+        return None;
+    }
+    let mut unique = None;
+    for first in a {
+        let used = Claims::from_files(std::iter::once(first));
+        for second in b {
+            if !used.overlaps(&second.extents) {
+                if unique.is_some() {
+                    return None;
+                }
+                unique = Some([first, second]);
+            }
+        }
+    }
+    let mut pair = unique?;
+    pair.sort_unstable_by_key(|f| f.extents[0][0]);
+    let (&[[a, n], [tail, m]], &[[b, k], [last, _]]) =
+        (pair[0].extents.as_slice(), pair[1].extents.as_slice())
+    else {
+        return None;
+    };
+    (a + n == b && b + k == tail && tail + m <= last).then_some(pair)
+}
+
 /// Only decisions independent of other groups can eliminate alternatives.
 /// Every successful round consumes at least one group.
 pub(super) fn resolve(
@@ -72,6 +102,10 @@ pub(super) fn resolve(
             }
         }
         if lane.found.len() == first {
+            if let Some(pair) = interleaved(&groups) {
+                lane.found.extend(pair.into_iter().cloned());
+                return Ok(());
+            }
             break;
         }
         let claims = Claims::from_files(lane.found[first..].iter());
@@ -118,11 +152,15 @@ impl Index {
 
     pub(super) fn claims_bytes(&self, photo: &Found) -> bool {
         photo.validation.starts_with("exfat_size_")
-            || (photo.extents.len() > 1
-                && self
-                    .deleted_lengths
-                    .get(&photo.extents[0][0])
-                    .is_some_and(|e| e.cleared && e.bytes == photo.size))
+            || (photo.extents.len() > 1 && self.has_deleted_length(photo))
+    }
+
+    pub fn has_deleted_length(&self, photo: &Found) -> bool {
+        photo
+            .extents
+            .first()
+            .and_then(|p| self.deleted_lengths.get(&p[0]))
+            .is_some_and(|e| e.cleared && e.bytes != 0 && e.bytes == photo.size)
     }
 
     /// A cleared chain is not a filename. Only associate the unique, checked
@@ -246,6 +284,29 @@ fn regular_joins_only_reserve_bytes_with_independent_length_evidence() {
     assert!(!index.disputed_gap(&file));
     file.validation = "exfat_size_baseline_entropy";
     assert!(index.claims_bytes(&file));
+}
+
+#[test]
+fn interleaving_needs_a_unique_disjoint_pair_and_adjacent_heads() {
+    let file = |a, n, b| Found {
+        kind: Kind::Jpeg,
+        size: 1536,
+        sha256: format!("{a}/{b}"),
+        extents: vec![[a, n], [b, 1536 - n]],
+        validation: "exfat_size_baseline_entropy",
+        dimensions: None,
+    };
+    let a = vec![file(0, 512, 1024), file(0, 1024, 1536)];
+    let b = vec![file(1024, 512, 2048), file(1024, 1024, 2560)];
+    for groups in [[a.clone(), b.clone()], [b.clone(), a.clone()]] {
+        assert_eq!(interleaved(&groups), Some([&a[1], &b[0]]));
+    }
+    let mut ambiguous = b.clone();
+    ambiguous.push(file(1024, 512, 3584));
+    assert!(interleaved(&[a.clone(), ambiguous]).is_none());
+    let mut gap = a;
+    gap[1] = file(0, 512, 1536);
+    assert!(interleaved(&[gap, b]).is_none());
 }
 
 #[test]

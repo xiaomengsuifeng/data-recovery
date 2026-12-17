@@ -23,7 +23,7 @@ pub enum Kind {
 
 pub const ALL: [Kind; 4] = [Kind::Png, Kind::Jpeg, Kind::Docx, Kind::Xlsx];
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Found {
     pub kind: Kind,
     pub size: u64,

@@ -355,6 +355,7 @@ impl Plan<'_> {
         if ends.len() > MAX_PAIRS as usize {
             return Err(Error::JpegBudget);
         }
+        let mut hidden_cuts = MAX_PAIRS;
         for [end, min] in ends {
             if stop() {
                 return Err(Error::Cancelled);
@@ -378,6 +379,28 @@ impl Plan<'_> {
             // Test both orders. A few random filler clusters can resemble
             // entropy, so use the known length to trim uncertain edges.
             let Some(&[last, _]) = suffix else { continue };
+            // A short binary gap can look exactly like entropy, merging a
+            // middle and the tail into one piece. On the fallback pass the
+            // directory length fixes the gap width. Bound even rejected cuts.
+            if trim > 2 && edge > 0 && last != self.start {
+                for &[a, n] in &inner {
+                    let Some(skip) = (edge + n + end - last).checked_sub(self.size) else {
+                        continue;
+                    };
+                    if skip == 0 || skip > trim * c || a == last || n == c {
+                        continue;
+                    }
+                    let mut split = last + c;
+                    while split + skip < end {
+                        if stop() {
+                            return Err(Error::Cancelled);
+                        }
+                        hidden_cuts = hidden_cuts.checked_sub(1).ok_or(Error::JpegBudget)?;
+                        self.propose(edge, &[[a, n], [last, split - last]], end, split + skip)?;
+                        split += c;
+                    }
+                }
+            }
             // A middle run needs positive length evidence. When the two
             // observed ends already account for the file, random islands
             // in a long gap must not consume the multi-extent budget.
@@ -489,9 +512,12 @@ impl Plan<'_> {
             for cut in (0..=excess.min(n - 1)).step_by(step) {
                 for shift in (0..=cut).step_by(step) {
                     if (shift > 0
-                        && !a
-                            .checked_sub(self.cluster)
-                            .is_some_and(|p| self.uncertain(p)))
+                        && !a.checked_sub(self.cluster).is_some_and(|p| {
+                            self.uncertain(p)
+                                || (shift == cut
+                                    && self.uncertain(a)
+                                    && bytes(self.runs, [p, self.cluster]).is_some_and(padded_eoi))
+                        }))
                         || (shift < cut && !self.uncertain(a + n))
                     {
                         continue;
@@ -504,6 +530,38 @@ impl Plan<'_> {
         }
         Ok(())
     }
+}
+
+// Replacing a hole in a continuous free run with the beginning of a
+// different JPEG tail can decode cleanly. A separate padded EOI past the
+// borrowed bytes is conflicting physical evidence. Stay in the same run
+// and stop at a new header or a text/zero gap.
+fn borrows_tail(runs: &[Run], path: &[Extent], cluster: u64) -> bool {
+    path.windows(3).any(|three| {
+        let &[[a, n], [other, m], [back, len]] = three else {
+            return false;
+        };
+        if a + n + m != back || bytes(runs, [a, n + m + len]).is_none() {
+            return false;
+        }
+        let mut at = other + m;
+        while at - (other + m) < 64 << 10 {
+            let Some(block) = bytes(runs, [at, cluster]) else {
+                break;
+            };
+            if block.is_ascii()
+                || block.starts_with(&[255, 216, 255])
+                || path.iter().any(|&[p, l]| p < at + cluster && at < p + l)
+            {
+                break;
+            }
+            if padded_eoi(block) {
+                return true;
+            }
+            at += cluster;
+        }
+        false
+    })
 }
 
 pub(super) fn assemble(
@@ -581,7 +639,9 @@ pub(super) fn assemble(
                     Err(_) => continue,
                 }
             };
-            if found.iter().any(|prev| prev.sha256 == info.sha256) {
+            if borrows_tail(runs, path, cluster)
+                || found.iter().any(|prev| prev.sha256 == info.sha256)
+            {
                 continue;
             }
             found.push(Found {
@@ -598,6 +658,54 @@ pub(super) fn assemble(
         }
     }
     Ok(found)
+}
+
+#[test]
+fn replacing_an_overwritten_span_must_not_borrow_another_jpeg_tail() {
+    let mut data = vec![155; 16 * 512];
+    let path = [[0, 512], [2048, 1024], [5120, 512], [3584, 800]];
+    let end = 13 * 512;
+    data[end - 2..end].copy_from_slice(&[255, 217]);
+    let mut runs = [(0..data.len() as u64, data)];
+    assert!(borrows_tail(&runs, &path, 512));
+    assert!(!borrows_tail(
+        &runs,
+        &[[2048, 512], [5120, 512], [3584, 800]],
+        512
+    ));
+    runs[0].1[5632..5635].copy_from_slice(&[255, 216, 255]);
+    assert!(!borrows_tail(&runs, &path, 512));
+    runs[0].1[5632..6144].fill(0);
+    assert!(!borrows_tail(&runs, &path, 512));
+}
+
+#[test]
+fn fallback_finds_a_short_binary_gap_hidden_in_the_last_piece() {
+    let mut first = vec![146; 3 * 512];
+    first[..3].copy_from_slice(&[255, 216, 255]);
+    let mut last = vec![133; 9 * 512];
+    last[9 * 512 - 2..].copy_from_slice(&[255, 217]);
+    let runs = [
+        (0..1536, first),
+        (2048..3072, vec![141; 1024]),
+        (4096..8704, last),
+    ];
+    let mut plan = Plan {
+        runs: &runs,
+        claims: &super::Claims::default(),
+        start: 0,
+        size: 1536 + 1024 + 5 * 512,
+        cluster: 512,
+        max_head: 1536,
+        screen: None,
+        limit: 128,
+        paths: BTreeSet::new(),
+    };
+    plan.layouts(1535, &|| false, Gaps::Entropy, 4).unwrap();
+    assert!(
+        plan.paths
+            .contains(&vec![[0, 1536], [2048, 1024], [4096, 1536], [7680, 1024]])
+    );
 }
 
 #[test]

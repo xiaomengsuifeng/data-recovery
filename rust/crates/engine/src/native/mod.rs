@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use task::Task;
-pub(crate) const ALGORITHM: &str = "native-image-v5";
+pub(crate) const ALGORITHM: &str = "native-image-v6";
 pub(super) type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -61,7 +61,7 @@ struct Recipe {
     source: Config,
     stamp: String,
 }
-const NATIVE_VERSION: u32 = 5;
+const NATIVE_VERSION: u32 = 6;
 pub(crate) fn read<T: serde::de::DeserializeOwned>(
     dir: &Directory,
     name: &str,
@@ -422,6 +422,7 @@ impl Previews {
             }
             self.task.guard.check(stop)?;
             Ok(json!({"id":id,"size":size,"sha256":hash,"view":view,
+                "progressive_length_unknown":self.task.progressive_without_length(i),
                 "source_verification":if full{"full_recheck"}else{"related_ranges_verified"},
                 "index_build_hashes":1,"extra_full_hashes":self.task.guard.hashes-previous,
                 "verified_block_bytes":self.task.guard.bytes}))

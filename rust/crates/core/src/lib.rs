@@ -52,6 +52,8 @@ pub enum Error {
     InvalidRecord,
     InvalidSession,
     Busy,
+    SessionBusy,
+    SessionReadOnly,
     InvalidSelection,
     StaleCursor,
     JpegBudget,

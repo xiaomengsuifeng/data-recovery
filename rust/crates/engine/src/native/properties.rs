@@ -126,10 +126,10 @@ fn copy_wal(path: &Path, copy: &Path, with_index: bool) {
 }
 
 #[test]
-fn reject_v4_before_opening_the_image_or_creating_output() {
-    let root = std::env::temp_dir().join(format!("native-v4-{}", std::process::id()));
+fn reject_v5_before_opening_the_image_or_creating_output() {
+    let root = std::env::temp_dir().join(format!("native-v5-{}", std::process::id()));
     let recipe = Recipe {
-        native_version: 4,
+        native_version: 5,
         options: Options {
             image: root.join("absent.img"),
             sector: 512,
@@ -137,7 +137,7 @@ fn reject_v4_before_opening_the_image_or_creating_output() {
             ..Options::default()
         },
         source: Config {
-            algorithm: "native-image-v4".into(),
+            algorithm: "native-image-v5".into(),
             capture: None,
             path: root.join("absent.img"),
             sha256: "0".repeat(64),
@@ -151,6 +151,8 @@ fn reject_v4_before_opening_the_image_or_creating_output() {
     };
     let store = Store::create(Output::prepare(&root).unwrap(), &recipe.source).unwrap();
     save(&store.dir, "scan-progress.json", &recipe).unwrap();
+    // A second writer must lose the lock before it can probe even an old session.
+    assert!(matches!(Store::open(&root, true), Err(Error::SessionBusy)));
     for with_index in [true, false] {
         let copy = root.join("old");
         copy_wal(&root, &copy, with_index);
@@ -213,6 +215,14 @@ fn opening_a_session_preserves_all_files_and_reads_committed_wal_rows() {
         assert!(reader.conn.execute("DELETE FROM session", []).is_err());
         drop(reader);
         assert!(inventory(&copy) == original, "changed files in {copy:?}");
+        assert!(matches!(
+            Store::open_selection(&copy, &["0".repeat(64)]),
+            Err(Error::InvalidSelection)
+        ));
+        assert!(
+            inventory(&copy) == original,
+            "failed selection consumed the log"
+        );
         #[cfg(windows)]
         if with_index {
             // A tool holding just the SHM open is not a live SQLite peer.
@@ -220,7 +230,7 @@ fn opening_a_session_preserves_all_files_and_reads_committed_wal_rows() {
                 .write(true)
                 .open(copy.join("session.sqlite3-shm"))
                 .unwrap();
-            assert!(matches!(Store::open(&copy, false), Err(Error::Busy)));
+            assert!(matches!(Store::open(&copy, false), Err(Error::SessionBusy)));
             assert!(inventory(&copy) == original);
         }
     }
@@ -241,6 +251,58 @@ fn opening_a_session_preserves_all_files_and_reads_committed_wal_rows() {
             Err(Error::InvalidSession)
         ));
         assert!(inventory(&path) == orphan);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn read_only_archives_do_not_ignore_a_committed_log() {
+    let root = std::env::temp_dir().join(format!("archive-{}", std::process::id()));
+    let parent = root
+        .join("照片 #50%23".repeat(16))
+        .join("长路径".repeat(38));
+    std::fs::create_dir_all(&parent).unwrap();
+    let path = parent.join("main");
+    let config = Config {
+        algorithm: ALGORITHM.into(),
+        capture: None,
+        path: root.join("image.img"),
+        sha256: "a".repeat(64),
+        size: 8192,
+        sector: 512,
+        offset: 0,
+        code_page: 65001,
+        limit: 1,
+    };
+    let writer = Store::create(Output::prepare(&path).unwrap(), &config).unwrap();
+    let id = writer.identity.clone();
+    let pair = parent.join("pair");
+    let log = parent.join("log");
+    copy_wal(&path, &pair, true);
+    copy_wal(&path, &log, false);
+    drop(writer);
+    for dir in [&path, &pair, &log] {
+        let file = dir.join("session.sqlite3");
+        let original = file.metadata().unwrap().permissions();
+        let mut ro = original.clone();
+        ro.set_readonly(true);
+        std::fs::set_permissions(&file, ro).unwrap();
+        let before = inventory(dir);
+        let result = Store::open(dir, false);
+        if dir == &log {
+            assert!(matches!(result, Err(Error::SessionReadOnly)));
+        } else {
+            let reader = result.unwrap();
+            assert_eq!(reader.identity, id);
+            assert!(reader.conn.execute("DELETE FROM session", []).is_err());
+        }
+        assert!(matches!(
+            Store::open(dir, true),
+            Err(Error::SessionReadOnly)
+        ));
+        assert!(inventory(dir) == before);
+        std::fs::set_permissions(&file, original).unwrap();
     }
     std::fs::remove_dir_all(root).unwrap();
 }

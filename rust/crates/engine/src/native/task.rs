@@ -39,10 +39,15 @@ pub(super) struct Task {
     allocation: Option<Allocation>,
     found: Vec<carve::Found>,
     directory_hints: BTreeMap<usize, (String, bool)>,
+    progressive_without_length: Vec<usize>,
     first_carved: usize,
     pub indices: Vec<usize>,
 }
 impl Task {
+    pub fn progressive_without_length(&self, i: usize) -> bool {
+        self.progressive_without_length.binary_search(&i).is_ok()
+    }
+
     pub fn size(&self, i: usize) -> Result<u64> {
         if let Some(f) = self.carved(i) {
             return Ok(f.size);
@@ -124,6 +129,7 @@ impl Task {
         };
         let mut found = vec![];
         let mut directory_hints = BTreeMap::new();
+        let mut progressive_without_length = Vec::new();
         if let Some(map) = &allocation {
             let mut index = carve::Index::default();
             if guided && let Files::Fat(cat) = &mut catalog {
@@ -170,6 +176,11 @@ impl Task {
                 warnings.push("candidate_limit")
             }
             for (offset, f) in found.iter().enumerate() {
+                // An entropy-valid progressive scan can still be missing a
+                // byte. Keep length evidence separate from filename evidence.
+                if f.validation == "progressive_entropy" && !index.has_deleted_length(f) {
+                    progressive_without_length.push(first_carved + offset);
+                }
                 if let Some((name, ordered)) = index.directory_hint(map, f, stop)? {
                     directory_hints.insert(first_carved + offset, (name.to_owned(), ordered));
                 }
@@ -186,6 +197,7 @@ impl Task {
                 allocation,
                 found,
                 directory_hints,
+                progressive_without_length,
                 first_carved,
                 indices: vec![],
             },
@@ -396,7 +408,11 @@ impl Extraction for Task {
             if f.extents.len() > 1 {
                 w.push("bounded_reassembly")
             }
-            if f.validation.starts_with("exfat_size_") {
+            if self.progressive_without_length(i) {
+                w.push("progressive_length_unknown");
+            } else if f.validation.starts_with("exfat_size_")
+                || f.validation == "progressive_entropy"
+            {
                 w.push("deleted_length_hint");
             }
             return w;

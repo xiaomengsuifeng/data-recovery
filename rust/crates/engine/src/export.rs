@@ -162,6 +162,7 @@ pub(crate) fn batch(
     let mut results = Vec::new();
     let (mut failed, mut skipped, mut exported) = (0, 0, 0);
     let mut partial = 0;
+    let mut progressive_without_length = 0;
     let mut trouble = None;
     let mut rejected = BTreeMap::new();
     for dir in dirs {
@@ -206,6 +207,12 @@ pub(crate) fn batch(
             row["status"] = json!("partial");
         } else {
             exported += 1;
+            if row["warnings"]
+                .as_array()
+                .is_some_and(|warnings| warnings.iter().any(|w| w == "progressive_length_unknown"))
+            {
+                progressive_without_length += 1;
+            }
         }
         scan.finish_row(index, &mut row);
         results.push(row);
@@ -226,6 +233,7 @@ pub(crate) fn batch(
         "status":status,"source_verification":if checked.is_ok() && trouble.is_none() {"unchanged"} else {"unconfirmed"},
         "source_error":checked.err(),"session":session,"destination":root.path(),
         "selected_count":candidates.len(),"processed_count":results.len(),"exported_unverified_count":exported,
+        "progressive_length_unknown_count":progressive_without_length,
         "failed_count":failed,"partial_count":partial,"skipped_count":skipped,"error":trouble,
         "integrity_note":"Extraction and a computed SHA-256 do not prove original content."});
     report["results"] = Value::Array(results);

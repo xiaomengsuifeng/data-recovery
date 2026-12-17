@@ -37,7 +37,7 @@ const APP: i64 = 1397248562;
 pub(crate) fn db<T>(value: rusqlite::Result<T>) -> Result<T> {
     value.map_err(|e| match e.sqlite_error_code() {
         Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
-            Error::Busy
+            Error::SessionBusy
         }
         Some(
             rusqlite::ErrorCode::DiskFull
@@ -53,13 +53,14 @@ pub(crate) struct Store {
     pub config: Config,
     pub identity: String,
     _files: SessionFiles,
+    _writer: Option<File>,
     pub dir: Directory,
 }
 
 struct SessionFiles {
-    _writer: Option<File>,
     _db: File,
     _shm: Option<File>,
+    immutable: bool,
 }
 
 // Unix flock is advisory and independent of SQLite's record locks. A live
@@ -74,21 +75,70 @@ fn private_wal(file: &File, write: bool, wal: bool) -> Result<bool> {
             Err(_) => return Err(Error::Io),
         }
     }
-    file.try_lock_shared().map_err(|_| Error::Busy)?;
+    file.try_lock_shared().map_err(|_| Error::SessionBusy)?;
     Ok(false)
 }
 
-fn connect(dir: &Directory, write: bool) -> Result<(Connection, SessionFiles)> {
+fn writer_lock(dir: &Directory, write: bool) -> Result<Option<File>> {
     let lock = dir.session_file(LOCK)?.ok_or(Error::InvalidSession)?;
     if lock.metadata().map_err(|_| Error::Io)?.len() != 0 {
         return Err(Error::InvalidSession);
     }
-    let guard = if write {
-        lock.try_lock().map_err(|_| Error::Busy)?;
-        Some(lock)
+    if write {
+        lock.try_lock().map_err(|_| Error::SessionBusy)?;
+        Ok(Some(lock))
     } else {
-        None
-    };
+        Ok(None)
+    }
+}
+
+// immutable=1 skips SQLite's locks and ignores WAL. Only use it while a
+// Windows deny-write/delete handle pins the checked main file. Recheck
+// sidecars *after* pinning, including the rollback journal.
+#[cfg(windows)]
+fn archive(dir: &Directory) -> Result<(Connection, File)> {
+    use std::io::Read;
+    let mut pin = dir.pin_idle_file(DB)?.ok_or(Error::SessionBusy)?;
+    for name in [WAL, SHM, "session.sqlite3-journal"] {
+        if dir.session_file(name)?.is_some() {
+            return Err(Error::SessionReadOnly);
+        }
+    }
+    let mut header = [0; 20];
+    pin.read_exact(&mut header)
+        .map_err(|_| Error::InvalidSession)?;
+    // SQLite reports "delete" for an immutable connection. Check the
+    // persistent read/write format versions independently before opening.
+    if &header[..16] != b"SQLite format 3\0" || header[18..] != [2, 2] {
+        return Err(Error::InvalidSession);
+    }
+    // Keep the verbatim Windows prefix through SQLite URI parsing. The
+    // long-path VFS alone does not add it for a drive path over MAX_PATH.
+    let path = dir.path().join(DB);
+    let extended = shihui_platform::extended_path(&path);
+    let path = extended
+        .as_deref()
+        .unwrap_or(path.as_os_str())
+        .to_str()
+        .ok_or(Error::BadPath)?
+        .replace('%', "%25")
+        .replace('#', "%23")
+        .replace('?', "%3F")
+        .replace('\\', "%5C");
+    let uri = format!("file:{path}?mode=ro&immutable=1");
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let conn = db(Connection::open_with_flags_and_vfs(
+        uri,
+        flags,
+        "win32-longpath",
+    ))?;
+    Ok((conn, pin))
+}
+
+fn connect(dir: &Directory, write: bool) -> Result<(Connection, SessionFiles)> {
     let file = dir.session_file(DB)?.ok_or(Error::InvalidSession)?;
     let wal = dir.session_file(WAL)?.is_some();
     let shm = dir.session_file(SHM)?;
@@ -104,7 +154,7 @@ fn connect(dir: &Directory, write: bool) -> Result<(Connection, SessionFiles)> {
         if pin.is_none() && (dir.pin_idle_file(DB)?.is_some() || dir.pin_idle_file(WAL)?.is_some())
         {
             // A foreign handle on SHM alone must never authorize checkpointing.
-            return Err(Error::Busy);
+            return Err(Error::SessionBusy);
         }
         pin
     } else {
@@ -139,11 +189,31 @@ fn connect(dir: &Directory, write: bool) -> Result<(Connection, SessionFiles)> {
     };
     #[cfg(not(windows))]
     let conn = db(Connection::open_with_flags(path, flags))?;
+    let readonly = db(conn.is_readonly(rusqlite::MAIN_DB))?;
+    #[cfg(windows)]
+    let no_sidecars = (!wal || (write && shm.is_none())) && !dir.can_add_file()?;
+    #[cfg(not(windows))]
+    let no_sidecars = false;
+    let immutable = no_sidecars || (readonly && pinned.is_none());
+    if immutable && (write || wal) {
+        return Err(Error::SessionReadOnly);
+    }
+    #[cfg(windows)]
+    let (conn, file) = if immutable {
+        drop(conn);
+        archive(dir)?
+    } else {
+        (conn, file)
+    };
+    #[cfg(not(windows))]
+    if immutable {
+        return Err(Error::SessionReadOnly);
+    }
+    if write && wal {
+        db(conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true))?;
+    }
     if !write {
         db(conn.execute_batch("PRAGMA query_only=ON"))?;
-        if pinned.is_none() && db(conn.is_readonly(rusqlite::MAIN_DB))? {
-            return Err(Error::AccessDenied);
-        }
         if private {
             // A pre-existing log may contain the only copy of a commit.
             // Read its index in memory without rebuilding the on-disk SHM
@@ -165,9 +235,9 @@ fn connect(dir: &Directory, write: bool) -> Result<(Connection, SessionFiles)> {
     Ok((
         conn,
         SessionFiles {
-            _writer: guard,
             _db: file,
             _shm: pinned,
+            immutable,
         },
     ))
 }
@@ -177,6 +247,7 @@ impl Store {
         let dir = target.create()?;
         dir.new_file(LOCK)?;
         dir.new_file(DB)?;
+        let writer = writer_lock(&dir, true)?;
         let (mut conn, files) = connect(&dir, true)?;
         let mode: String = db(conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)))?;
         if mode != "wal" {
@@ -194,6 +265,7 @@ impl Store {
         Ok(Self {
             conn,
             _files: files,
+            _writer: writer,
             dir,
             config: config.clone(),
             identity,
@@ -201,26 +273,49 @@ impl Store {
     }
 
     pub fn open(path: &Path, write: bool) -> Result<Self> {
+        Self::open_checked(path, write, &[])
+    }
+
+    pub fn open_selection(path: &Path, ids: &[String]) -> Result<Self> {
+        Self::open_checked(path, true, ids)
+    }
+
+    fn open_checked(path: &Path, write: bool, ids: &[String]) -> Result<Self> {
         let dir = Directory::open(path)?;
+        let writer = writer_lock(&dir, write)?;
         // A writable SQLite connection can checkpoint an old log even when
         // its first SQL statement rejects the session. Probe without changing
         // the files, then recheck on the actual writer under its own lock.
         if write && dir.session_file(WAL)?.is_some() {
-            let (mut probe, _files) = connect(&dir, false)?;
-            Self::validate(&mut probe)?;
+            let (mut probe, files) = connect(&dir, false)?;
+            Self::validate(&mut probe, files.immutable)?;
+            // An invalid selection must not even rebuild an existing SHM.
+            // select() checks every id again in the actual write transaction.
+            if !ids.is_empty() {
+                let mut exists = db(probe.prepare("SELECT 1 FROM candidates WHERE id=?1"))?;
+                for id in ids {
+                    if !db(exists.exists([id]))? {
+                        return Err(Error::InvalidSelection);
+                    }
+                }
+            }
         }
         let (mut conn, files) = connect(&dir, write)?;
-        let (config, identity) = Self::validate(&mut conn)?;
+        let (config, identity) = Self::validate(&mut conn, files.immutable)?;
+        if write {
+            db(conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false))?;
+        }
         Ok(Self {
             conn,
             _files: files,
+            _writer: writer,
             dir,
             config,
             identity,
         })
     }
 
-    fn validate(conn: &mut Connection) -> Result<(Config, String)> {
+    fn validate(conn: &mut Connection, immutable: bool) -> Result<(Config, String)> {
         let (app, version, mode): (i64, i64, String) = (
             db(conn.query_row("PRAGMA application_id", [], |r| r.get(0)))?,
             db(conn.query_row("PRAGMA user_version", [], |r| r.get(0)))?,
@@ -229,7 +324,7 @@ impl Store {
         if app != APP || version != VERSION {
             return Err(Error::Version);
         }
-        if mode != "wal" {
+        if mode != "wal" && !(immutable && mode == "delete") {
             return Err(Error::InvalidSession);
         }
         let tx = db(conn.transaction())?;

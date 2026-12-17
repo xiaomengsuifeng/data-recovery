@@ -28,6 +28,10 @@ fn explain(e: Error) -> &'static str {
             "引擎通信失败。请检查同目录下的 recovery.exe 是否为配套版本。"
         }
         Busy => "任务正在处理，请稍候。",
+        SessionBusy => "会话被占用。请关闭使用该会话的其他程序后重试。",
+        SessionReadOnly => {
+            "无法安全访问只读会话。请关闭占用程序，将整个会话目录连同日志复制到可写位置后重试。"
+        }
         _ => "操作未完成，请检查镜像、保存目录和文件系统。",
     }
 }
@@ -633,7 +637,14 @@ impl App {
                 string(&v["sha256"])
             ),
         );
-        self.status("已核对来源。预览仅供辨认，导出后仍需检查文件。", false);
+        if v["progressive_length_unknown"] == true {
+            self.status(
+                "渐进式 JPEG 缺少原始长度记录。即使能预览，也可能缺失字节。",
+                true,
+            );
+        } else {
+            self.status("已核对来源。预览仅供辨认，导出后仍需检查文件。", false);
+        }
     }
     fn list(&mut self, job: Job, v: &mut Value) {
         let opened = matches!(job, Job::Scan | Job::Open);
@@ -820,10 +831,18 @@ impl App {
                 let report = fallback
                     .map(|p| format!("目标目录报告写入失败，请查看备用报告\r\n{p}"))
                     .unwrap_or_else(|| "请查看 recovery.json 并逐一核对内容。".to_owned());
-                self.set(DETAILS,&format!("待核对导出  {} 项\r\n不完整片段  {} 项\r\n失败  {} 项\r\n跳过  {} 项\r\n\r\n{}\r\n\r\n{}",v["exported_unverified_count"],v["partial_count"],v["failed_count"],v["skipped_count"],path,report));
+                let unknown = v["progressive_length_unknown_count"].as_u64().unwrap_or(0);
+                let warning = if unknown > 0 {
+                    format!("{unknown} 张渐进式 JPEG 缺少原始长度记录，可能缺失字节。\r\n\r\n")
+                } else {
+                    String::new()
+                };
+                self.set(DETAILS,&format!("{warning}待核对导出  {} 项\r\n不完整片段  {} 项\r\n失败  {} 项\r\n跳过  {} 项\r\n\r\n{}\r\n\r\n{}",v["exported_unverified_count"],v["partial_count"],v["failed_count"],v["skipped_count"],path,report));
                 self.status(
                     if ok && fallback.is_some() {
                         "文件已写出，目标目录报告保存失败。请查看右侧的备用报告位置并核对内容。"
+                    } else if ok && unknown > 0 {
+                        "导出的渐进式 JPEG 缺少原始长度记录，可能缺失字节。请逐一核对。"
                     } else if ok {
                         "导出完成，文件内容待核对。请在目标目录检查文件和报告。"
                     } else if v["status"] == "source_changed" {
@@ -833,7 +852,7 @@ impl App {
                     } else {
                         "部分损坏或导出未完成，请检查报告中的错误和跳过项。"
                     },
-                    !ok || fallback.is_some(),
+                    !ok || fallback.is_some() || unknown > 0,
                 )
             }
             Job::Preview => self.preview(&v),

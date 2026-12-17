@@ -315,6 +315,14 @@ pub fn wrap_report(result: Result<Value>) -> (Value, u8) {
             )
         }
         Err(Error::Cancelled) => (json!({"status":"cancelled"}), 130),
+        Err(Error::SessionBusy) => (
+            json!({"status":"failed","error":"busy","hint":"会话被占用，请关闭使用该会话的程序后重试。"}),
+            2,
+        ),
+        Err(Error::SessionReadOnly) => (
+            json!({"status":"failed","error":"session_read_only","hint":"无法安全访问只读会话。请关闭占用程序，将整个会话目录连同日志复制到可写位置后重试。"}),
+            2,
+        ),
         Err(error) => (json!({"status":"failed","error":error}), 2),
     }
 }
@@ -508,7 +516,7 @@ pub fn run(
             validate_ids(&f.ids)?;
             let ids = std::mem::take(&mut f.ids);
             f.finish()?;
-            Store::open(&path, true)?.browse(Browse::Select { ids })
+            Store::open_selection(&path, &ids)?.browse(Browse::Select { ids })
         }
         #[cfg(feature = "r2-qa")]
         "seed" => {

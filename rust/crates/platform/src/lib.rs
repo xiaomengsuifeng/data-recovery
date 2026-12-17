@@ -376,6 +376,24 @@ pub struct Directory {
 }
 
 impl Directory {
+    /// Check permission to create SQLite sidecars without touching the directory.
+    #[cfg(windows)]
+    pub fn can_add_file(&self) -> Result<bool> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        match OpenOptions::new()
+            .access_mode(FILE_ADD_FILE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(os_path(&self.path))
+        {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(false),
+            Err(e) => Err(map_io(e)),
+        }
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let path = local_path(path)?;
         let _guards = parents(&path.join("entry"))?;
