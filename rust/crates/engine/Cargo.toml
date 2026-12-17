@@ -1,0 +1,37 @@
+[package]
+name = "shihui-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+r2-qa = []
+r4-qa = ["r2-qa"]
+vhd-qa = ["shihui-platform/vhd-qa"]
+
+[dependencies]
+shihui-core.workspace = true
+shihui-platform.workspace = true
+shihui-protocol.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+serde.workspace = true
+rusqlite = { version = "0.44", features = ["bundled", "limits", "fallible_uint"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "gif", "tiff", "webp"] }
+
+[[bin]]
+name = "recovery"
+path = "src/main.rs"
+
+[[example]]
+name = "r7_search"
+required-features = ["r2-qa"]
+
+[[example]]
+name = "r4_copy"
+required-features = ["r4-qa"]
+
+[[example]]
+name = "r4_vhd"
+required-features = ["vhd-qa"]
