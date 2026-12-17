@@ -4,7 +4,7 @@ use shihui_core::{Error, Result, Source, capture::Span};
 use shihui_platform::Image;
 use std::{
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -16,7 +16,8 @@ type Response = (Vec<u8>, Result<()>);
 pub(super) struct Reader {
     tx: SyncSender<Request>,
     rx: Receiver<Response>,
-    worker: JoinHandle<()>,
+    #[cfg(windows)]
+    worker: thread::JoinHandle<()>,
     timeout: Duration,
 }
 
@@ -89,9 +90,14 @@ impl Reader {
                 }
             })
             .map_err(|_| Error::Io)?;
+        // Only Windows needs the handle to interrupt synchronous I/O.
+        // The request channel controls the worker's lifetime on all platforms.
+        #[cfg(not(windows))]
+        drop(worker);
         Ok(Self {
             tx,
             rx,
+            #[cfg(windows)]
             worker,
             timeout: Duration::from_secs(timeout),
         })
