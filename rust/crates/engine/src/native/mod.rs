@@ -304,7 +304,9 @@ pub struct Previews {
 }
 impl Previews {
     pub fn open(path: &Path, stop: Stop) -> Result<Self> {
-        let store = Store::open(path, false)?;
+        Self::from_store(&Store::open(path, false)?, stop)
+    }
+    pub(crate) fn from_store(store: &Store, stop: Stop) -> Result<Self> {
         let mut session = store.read_snapshot(|s| replay(s, stop))?;
         session.task.guard.close();
         Ok(session)
@@ -340,7 +342,7 @@ impl Previews {
     }
     pub(crate) fn export_rows(
         &mut self,
-        path: &Path,
+        store: &Store,
         dest: &Path,
         rows: &[u32],
         ids: &[String],
@@ -354,7 +356,6 @@ impl Previews {
         if rows.is_empty() || rows.len() != ids.len() {
             return Err(Error::InvalidSelection);
         }
-        let store = Store::open(path, false)?;
         let indices = rows
             .iter()
             .zip(ids)
@@ -438,11 +439,21 @@ pub(crate) fn recover(
     limit: u64,
     stop: Stop,
 ) -> Result<Value> {
+    recover_from_store(&Store::open(path, false)?, dest, ids, selected, limit, stop)
+}
+
+pub(crate) fn recover_from_store(
+    store: &Store,
+    dest: &Path,
+    ids: &[String],
+    selected: bool,
+    limit: u64,
+    stop: Stop,
+) -> Result<Value> {
     let target = Output::prepare(dest)?;
     if limit == 0 || limit > i64::MAX as u64 {
         return Err(Error::Bounds);
     }
-    let store = Store::open(path, false)?;
     let (mut task, chosen) = store.read_snapshot(|s| {
         let Previews {
             mut task,

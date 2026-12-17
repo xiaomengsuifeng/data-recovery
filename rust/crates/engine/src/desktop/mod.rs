@@ -175,7 +175,7 @@ impl Worker {
                 let view = self.view.as_ref().ok_or(Error::InvalidSession)?;
                 let id = view.id(row)?;
                 if self.previews.is_none() {
-                    self.previews = Some(native::Previews::open(view.store()?.dir.path(), stop)?)
+                    self.previews = Some(native::Previews::from_store(view.store()?, stop)?)
                 }
                 self.previews
                     .as_mut()
@@ -190,11 +190,11 @@ impl Worker {
                 let v = self.view.as_ref().ok_or(Error::InvalidSession)?;
                 let (rows, ids) = v.ids(stop)?;
                 crate::commands::validate_ids(&ids)?;
-                let path = v.store()?.dir.path();
+                let store = v.store()?;
                 let mut report = if let Some(session) = &mut self.previews {
-                    session.export_rows(path, &output, &rows, &ids, max_file_bytes, stop)?
+                    session.export_rows(store, &output, &rows, &ids, max_file_bytes, stop)?
                 } else {
-                    native::recover(path, &output, &ids, false, max_file_bytes, stop)?
+                    native::recover_from_store(store, &output, &ids, false, max_file_bytes, stop)?
                 };
                 report["output"] = json!(output);
                 Ok(report)

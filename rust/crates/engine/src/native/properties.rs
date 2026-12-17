@@ -103,6 +103,28 @@ fn only_the_current_complete_options_are_accepted() {
     assert!(serde_json::from_value::<Options>(missing).is_err());
 }
 
+fn inventory(path: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), std::fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+// Snapshot a test writer at a fixed commit boundary, before checkpointing.
+fn copy_wal(path: &Path, copy: &Path, with_index: bool) {
+    std::fs::create_dir(copy).unwrap();
+    for name in ["session.sqlite3", "session.sqlite3-wal", "writer.lock"] {
+        std::fs::copy(path.join(name), copy.join(name)).unwrap();
+    }
+    if with_index {
+        let name = "session.sqlite3-shm";
+        std::fs::copy(path.join(name), copy.join(name)).unwrap();
+    }
+}
+
 #[test]
 fn reject_v4_before_opening_the_image_or_creating_output() {
     let root = std::env::temp_dir().join(format!("native-v4-{}", std::process::id()));
@@ -129,10 +151,22 @@ fn reject_v4_before_opening_the_image_or_creating_output() {
     };
     let store = Store::create(Output::prepare(&root).unwrap(), &recipe.source).unwrap();
     save(&store.dir, "scan-progress.json", &recipe).unwrap();
+    for with_index in [true, false] {
+        let copy = root.join("old");
+        copy_wal(&root, &copy, with_index);
+        let original = inventory(&copy);
+        for write in [false, true] {
+            assert!(matches!(Store::open(&copy, write), Err(Error::Version)));
+            assert!(inventory(&copy) == original, "changed rejected WAL session");
+        }
+        std::fs::remove_dir_all(copy).unwrap();
+    }
     drop(store);
+    let original = inventory(&root);
     let out = root.join("blocked");
     for write in [false, true] {
         assert!(matches!(Store::open(&root, write), Err(Error::Version)));
+        assert!(inventory(&root) == original);
     }
     assert!(matches!(
         Previews::open(&root, &|| false),
@@ -147,6 +181,67 @@ fn reject_v4_before_opening_the_image_or_creating_output() {
         Err(Error::Version)
     );
     assert!(!out.exists());
+    assert!(inventory(&root) == original);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn opening_a_session_preserves_all_files_and_reads_committed_wal_rows() {
+    let root = std::env::temp_dir().join(format!("native-wal-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("session");
+    let config = Config {
+        algorithm: ALGORITHM.into(),
+        capture: None,
+        path: root.join("image.img"),
+        sha256: "a".repeat(64),
+        size: 8192,
+        sector: 512,
+        offset: 0,
+        code_page: 65001,
+        limit: 1,
+    };
+    let writer = Store::create(Output::prepare(&path).unwrap(), &config).unwrap();
+    // The session table itself is still in the log.
+    for with_index in [true, false] {
+        let copy = root.join(if with_index { "pair" } else { "log" });
+        copy_wal(&path, &copy, with_index);
+        let original = inventory(&copy);
+        assert!(!original[std::ffi::OsStr::new("session.sqlite3-wal")].is_empty());
+        let reader = Store::open(&copy, false).unwrap();
+        assert_eq!(reader.identity, writer.identity);
+        assert!(reader.conn.execute("DELETE FROM session", []).is_err());
+        drop(reader);
+        assert!(inventory(&copy) == original, "changed files in {copy:?}");
+        #[cfg(windows)]
+        if with_index {
+            // A tool holding just the SHM open is not a live SQLite peer.
+            let _external = std::fs::OpenOptions::new()
+                .write(true)
+                .open(copy.join("session.sqlite3-shm"))
+                .unwrap();
+            assert!(matches!(Store::open(&copy, false), Err(Error::Busy)));
+            assert!(inventory(&copy) == original);
+        }
+    }
+    drop(writer);
+    let original = inventory(&path);
+    let a = Store::open(&path, false).unwrap();
+    let b = Store::open(&path, false).unwrap();
+    assert_eq!(a.identity, b.identity);
+    assert!(a.conn.execute("DELETE FROM session", []).is_err());
+    drop(a);
+    drop(b);
+    assert!(inventory(&path) == original, "readers left sidecars");
+    std::fs::write(path.join("session.sqlite3-shm"), b"orphan").unwrap();
+    let orphan = inventory(&path);
+    for write in [false, true] {
+        assert!(matches!(
+            Store::open(&path, write),
+            Err(Error::InvalidSession)
+        ));
+        assert!(inventory(&path) == orphan);
+    }
     std::fs::remove_dir_all(root).unwrap();
 }
 

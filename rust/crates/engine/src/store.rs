@@ -28,6 +28,8 @@ fn row_matches(row: &rusqlite::Row<'_>, c: &Candidate, seq: u64) -> Result<bool>
 }
 
 const DB: &str = "session.sqlite3";
+const WAL: &str = "session.sqlite3-wal";
+const SHM: &str = "session.sqlite3-shm";
 const LOCK: &str = "writer.lock";
 const VERSION: i64 = 1;
 const APP: i64 = 1397248562;
@@ -50,12 +52,33 @@ pub(crate) struct Store {
     pub conn: Connection,
     pub config: Config,
     pub identity: String,
-    _lock: Option<File>,
-    _file: File,
+    _files: SessionFiles,
     pub dir: Directory,
 }
 
-fn connect(dir: &Directory, write: bool) -> Result<(Connection, Option<File>, File)> {
+struct SessionFiles {
+    _writer: Option<File>,
+    _db: File,
+    _shm: Option<File>,
+}
+
+// Unix flock is advisory and independent of SQLite's record locks. A live
+// shared session can keep using SQLite's WAL index. For an abandoned log
+// take the private path, which also takes SQLite's own exclusive lock.
+#[cfg(not(windows))]
+fn private_wal(file: &File, write: bool, wal: bool) -> Result<bool> {
+    if !write && wal {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(_) => return Err(Error::Io),
+        }
+    }
+    file.try_lock_shared().map_err(|_| Error::Busy)?;
+    Ok(false)
+}
+
+fn connect(dir: &Directory, write: bool) -> Result<(Connection, SessionFiles)> {
     let lock = dir.session_file(LOCK)?.ok_or(Error::InvalidSession)?;
     if lock.metadata().map_err(|_| Error::Io)?.len() != 0 {
         return Err(Error::InvalidSession);
@@ -67,18 +90,40 @@ fn connect(dir: &Directory, write: bool) -> Result<(Connection, Option<File>, Fi
         None
     };
     let file = dir.session_file(DB)?.ok_or(Error::InvalidSession)?;
-    for sidecar in ["session.sqlite3-wal", "session.sqlite3-shm"] {
-        dir.session_file(sidecar)?;
-    }
-    if dir.session_file("session.sqlite3-journal")?.is_some() {
+    let wal = dir.session_file(WAL)?.is_some();
+    let shm = dir.session_file(SHM)?;
+    if (shm.is_some() && !wal) || dir.session_file("session.sqlite3-journal")?.is_some() {
         return Err(Error::InvalidSession);
     }
-    let flags = if write {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
+    // An idle, already present SHM must not be reinitialised on open. Keep
+    // its read handle for the connection lifetime. A live SQLite writer or
+    // reader already owns the writable mapping and manages its lifetime.
+    #[cfg(windows)]
+    let pinned = if !write && shm.is_some() {
+        let pin = dir.pin_idle_file(SHM)?;
+        if pin.is_none() && (dir.pin_idle_file(DB)?.is_some() || dir.pin_idle_file(WAL)?.is_some())
+        {
+            // A foreign handle on SHM alone must never authorize checkpointing.
+            return Err(Error::Busy);
+        }
+        pin
     } else {
-        OpenFlags::SQLITE_OPEN_READ_ONLY
+        None
     };
-    let flags = flags | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    #[cfg(windows)]
+    let private = wal && shm.is_none();
+    #[cfg(not(windows))]
+    let (pinned, private) = (None::<File>, private_wal(&file, write, wal)?);
+    // Only the session index (never the source image) uses SQLite. A read-only
+    // SQLite handle creates WAL sidecars but cannot retire them on last close.
+    // Let SQLite manage its own transient files, and forbid all SQL writes on
+    // readers before the first access to the database.
+    let access = if pinned.is_some() {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let flags = access | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let path = dir.path().join(DB);
     // Directory has already checked the absolute drive path and locked
     // its parents. Include room for SQLite's journal and WAL suffixes.
@@ -94,6 +139,19 @@ fn connect(dir: &Directory, write: bool) -> Result<(Connection, Option<File>, Fi
     };
     #[cfg(not(windows))]
     let conn = db(Connection::open_with_flags(path, flags))?;
+    if !write {
+        db(conn.execute_batch("PRAGMA query_only=ON"))?;
+        if pinned.is_none() && db(conn.is_readonly(rusqlite::MAIN_DB))? {
+            return Err(Error::AccessDenied);
+        }
+        if private {
+            // A pre-existing log may contain the only copy of a commit.
+            // Read its index in memory without rebuilding the on-disk SHM
+            // or checkpointing the log into the original database on close.
+            db(conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true))?;
+            db(conn.execute_batch("PRAGMA locking_mode=EXCLUSIVE"))?;
+        }
+    }
     db(conn.busy_timeout(Duration::from_millis(500)))?;
     db(conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 1024 * 1024))?;
     db(conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0))?;
@@ -104,7 +162,14 @@ fn connect(dir: &Directory, write: bool) -> Result<(Connection, Option<File>, Fi
         PRAGMA cache_size=-131072; PRAGMA mmap_size=0; PRAGMA synchronous=FULL;
         PRAGMA wal_autocheckpoint=16384; PRAGMA temp_store=MEMORY;",
     ))?;
-    Ok((conn, guard, file))
+    Ok((
+        conn,
+        SessionFiles {
+            _writer: guard,
+            _db: file,
+            _shm: pinned,
+        },
+    ))
 }
 
 impl Store {
@@ -112,7 +177,7 @@ impl Store {
         let dir = target.create()?;
         dir.new_file(LOCK)?;
         dir.new_file(DB)?;
-        let (mut conn, _lock, _file) = connect(&dir, true)?;
+        let (mut conn, files) = connect(&dir, true)?;
         let mode: String = db(conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)))?;
         if mode != "wal" {
             return Err(Error::Output);
@@ -128,8 +193,7 @@ impl Store {
         db(tx.commit())?;
         Ok(Self {
             conn,
-            _lock,
-            _file,
+            _files: files,
             dir,
             config: config.clone(),
             identity,
@@ -138,7 +202,25 @@ impl Store {
 
     pub fn open(path: &Path, write: bool) -> Result<Self> {
         let dir = Directory::open(path)?;
-        let (mut conn, _lock, _file) = connect(&dir, write)?;
+        // A writable SQLite connection can checkpoint an old log even when
+        // its first SQL statement rejects the session. Probe without changing
+        // the files, then recheck on the actual writer under its own lock.
+        if write && dir.session_file(WAL)?.is_some() {
+            let (mut probe, _files) = connect(&dir, false)?;
+            Self::validate(&mut probe)?;
+        }
+        let (mut conn, files) = connect(&dir, write)?;
+        let (config, identity) = Self::validate(&mut conn)?;
+        Ok(Self {
+            conn,
+            _files: files,
+            dir,
+            config,
+            identity,
+        })
+    }
+
+    fn validate(conn: &mut Connection) -> Result<(Config, String)> {
         let (app, version, mode): (i64, i64, String) = (
             db(conn.query_row("PRAGMA application_id", [], |r| r.get(0)))?,
             db(conn.query_row("PRAGMA user_version", [], |r| r.get(0)))?,
@@ -168,14 +250,7 @@ impl Store {
         }
         validate_progress(&tx, config.limit)?;
         db(tx.commit())?;
-        Ok(Self {
-            conn,
-            _lock,
-            _file,
-            dir,
-            config,
-            identity,
-        })
+        Ok((config, identity))
     }
 
     /// Keep replay and selection on one WAL snapshot. The callback only borrows

@@ -425,6 +425,13 @@ impl Directory {
         Ok(Some(file))
     }
     pub fn read_file(&self, name: &str) -> Result<File> {
+        self.pin_idle_file(name)?.ok_or(Error::Busy)
+    }
+    /// On Windows a sharing violation means another handle needs write
+    /// access. No other failure may be treated as a live file.
+    pub fn pin_idle_file(&self, name: &str) -> Result<Option<File>> {
+        #[cfg(windows)]
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
         check_name(name)?;
         let path = self.path.join(name);
         let target = os_path(&path);
@@ -436,12 +443,17 @@ impl Directory {
         options.read(true);
         #[cfg(windows)]
         win::read_only(&mut options);
-        let file = options.open(&target).map_err(map_io)?;
+        let file = match options.open(&target) {
+            Ok(file) => file,
+            #[cfg(windows)]
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Ok(None),
+            Err(e) => return Err(map_io(e)),
+        };
         let m = file.metadata().map_err(map_io)?;
         if !plain(&m) || !m.is_file() {
             return Err(Error::BadPath);
         }
-        Ok(file)
+        Ok(Some(file))
     }
 }
 
