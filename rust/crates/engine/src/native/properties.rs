@@ -126,10 +126,16 @@ fn copy_wal(path: &Path, copy: &Path, with_index: bool) {
 }
 
 #[test]
-fn reject_v5_before_opening_the_image_or_creating_output() {
-    let root = std::env::temp_dir().join(format!("native-v5-{}", std::process::id()));
+fn reject_previous_versions_before_opening_the_image_or_creating_output() {
+    for version in [5, 6] {
+        check_rejected_session(version);
+    }
+}
+
+fn check_rejected_session(version: u32) {
+    let root = std::env::temp_dir().join(format!("native-v{version}-{}", std::process::id()));
     let recipe = Recipe {
-        native_version: 5,
+        native_version: version,
         options: Options {
             image: root.join("absent.img"),
             sector: 512,
@@ -137,7 +143,7 @@ fn reject_v5_before_opening_the_image_or_creating_output() {
             ..Options::default()
         },
         source: Config {
-            algorithm: "native-image-v5".into(),
+            algorithm: format!("native-image-v{version}"),
             capture: None,
             path: root.join("absent.img"),
             sha256: "0".repeat(64),

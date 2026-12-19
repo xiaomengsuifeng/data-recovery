@@ -127,12 +127,130 @@ fn empty_directory_and_bad_table() {
     assert!(matches!(quick(&mut r), Err(Error::InvalidTable)));
 }
 
+const FAT: usize = 32 * 512;
+const HEAP: usize = FAT + 520 * 512;
+
+fn fat32_bytes() -> Vec<u8> {
+    let sectors = HEAP / 512 + 65536;
+    let mut b = vec![0; sectors * 512];
+    b[..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
+    b[11..17].copy_from_slice(&[0, 2, 1, 32, 0, 1]);
+    b[21] = 0xf8;
+    b[32..36].copy_from_slice(&(sectors as u32).to_le_bytes());
+    b[36..40].copy_from_slice(&520u32.to_le_bytes());
+    b[44] = 2;
+    b[510..512].copy_from_slice(&[85, 170]);
+    for (cluster, link) in [
+        (0, 0xffffff8u32),
+        (1, 0xfffffff),
+        (2, 0xfffffff),
+        (3, 5),
+        (5, 0xfffffff),
+    ] {
+        b[FAT + 4 * cluster..FAT + 4 * cluster + 4].copy_from_slice(&link.to_le_bytes());
+    }
+    b
+}
+
+const CHILD: usize = HEAP + 5 * 512;
+
+fn deleted_folder() -> Disk {
+    let mut bytes = fat32_bytes();
+    // The FAT entry for cluster 7 was cleared. Its deleted parent entry
+    // still records one cluster of directory space.
+    for (at, name, attr, first, size) in [
+        (HEAP, b"\xe5ELETE~1   ", 16, 7, 512u32),
+        (CHILD, b".          ", 16, 7, 0),
+        (CHILD + 32, b"..         ", 16, 0, 0),
+        (CHILD + 64, b"\xe5ILE    TXT", 32, 8, 4),
+    ] {
+        bytes[at..at + 11].copy_from_slice(name);
+        bytes[at + 11] = attr;
+        bytes[at + 26] = first;
+        bytes[at + 28..at + 32].copy_from_slice(&size.to_le_bytes());
+    }
+    bytes[CHILD + 512..CHILD + 516].copy_from_slice(b"data");
+    Disk {
+        bytes,
+        reads: vec![],
+        fail: None,
+    }
+}
+
+#[test]
+fn fat32_deleted_folder_survives_quick_and_full_scan() {
+    let mut disk = deleted_folder();
+    let mut r = Reader::new(&mut disk, &|| false).unwrap();
+    let mut cat = quick(&mut r).unwrap();
+    assert!(cat.traversal().complete, "{:?}", cat.traversal());
+    assert_eq!(cat.directories(), [2, 7]);
+    assert_eq!(cat.files().len(), 1);
+    cat.expand(&mut r).unwrap();
+    assert!(cat.traversal().complete && cat.traversal().orphan_searched);
+    assert_eq!(cat.files().len(), 1);
+    let file = &cat.files()[0];
+    assert_eq!(file.parent, 7);
+    assert!(file.deleted_entry && !file.orphan && file.path.is_none());
+    let mut bytes = vec![];
+    cat.extract(&mut r, 0, |chunk| {
+        bytes.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(bytes, b"data");
+}
+
+#[test]
+fn fat32_residual_size_cannot_extend_a_chain_or_replace_directory_links() {
+    let mut disk = deleted_folder();
+    for (at, value, reason) in [
+        (HEAP + 28, 1, Error::InvalidRecord), // unaligned
+        (HEAP + 29, 4, Error::InvalidRecord), // no chain to a second cluster
+        (HEAP + 31, 5, Error::InvalidRecord), // beyond the directory limit
+        (HEAP + 20, 2, Error::Bounds),
+        (CHILD, 0, Error::InvalidRecord),
+        (CHILD + 11, 32, Error::InvalidRecord),
+        (CHILD + 26, 6, Error::InvalidRecord),
+        (CHILD + 32 + 26, 3, Error::InvalidRecord),
+        (CHILD + 32 + 28, 1, Error::InvalidRecord),
+    ] {
+        let before = std::mem::replace(&mut disk.bytes[at], value);
+        let cat = quick(&mut Reader::new(&mut disk, &|| false).unwrap()).unwrap();
+        assert!(!cat.traversal().complete);
+        assert_eq!(cat.traversal().issues, [(2, 0, reason)], "offset {at}");
+        assert!(cat.files().is_empty());
+        assert_eq!(cat.directories(), [2]);
+        disk.bytes[at] = before;
+    }
+    // A matching non-contiguous retained chain is independent evidence.
+    disk.bytes[HEAP + 28..HEAP + 32].copy_from_slice(&1024u32.to_le_bytes());
+    disk.bytes[FAT + 7 * 4] = 9;
+    disk.bytes[FAT + 9 * 4..FAT + 10 * 4].copy_from_slice(&0xfffffffu32.to_le_bytes());
+    let cat = quick(&mut Reader::new(&mut disk, &|| false).unwrap()).unwrap();
+    assert!(cat.traversal().complete);
+    assert_eq!(cat.files().len(), 1);
+}
+
+#[test]
+fn fat32_deleted_folder_cannot_claim_a_live_files_cluster() {
+    let mut disk = deleted_folder();
+    disk.bytes[FAT + 7 * 4..FAT + 8 * 4].copy_from_slice(&0xfffffffu32.to_le_bytes());
+    let live = &mut disk.bytes[HEAP + 32..HEAP + 64];
+    live[..11].copy_from_slice(b"LIVE    BIN");
+    live[11] = 32;
+    live[26] = 7;
+    live[28..].copy_from_slice(&512u32.to_le_bytes());
+    let cat = quick(&mut Reader::new(&mut disk, &|| false).unwrap()).unwrap();
+    assert_eq!(cat.traversal().issues, [(2, 0, Error::Overlap)]);
+    assert_eq!(cat.traversal().reused, 1);
+    assert!(!disk.reads.contains(&(CHILD as u64)));
+    assert!(cat.files().is_empty());
+}
+
 // Companion to the 36 aligned reads in reads.rs. Exercise real FAT32
 // planning and extraction, including a deleted file with a cleared chain.
 #[test]
 fn fat32_fault_gate_rejects_five_phases_and_three_read_failures() {
-    const FAT: usize = 32 * 512;
-    const HEAP: usize = FAT + 520 * 512;
     struct FaultDisk {
         data: Vec<u8>,
         at: Option<usize>,
@@ -158,24 +276,7 @@ fn fat32_fault_gate_rejects_five_phases_and_three_read_failures() {
             Ok(out.len())
         }
     }
-    let sectors = HEAP / 512 + 65536;
-    let mut b = vec![0; sectors * 512];
-    b[..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
-    b[11..17].copy_from_slice(&[0, 2, 1, 32, 0, 1]);
-    b[21] = 0xf8;
-    b[32..36].copy_from_slice(&(sectors as u32).to_le_bytes());
-    b[36..40].copy_from_slice(&520u32.to_le_bytes());
-    b[44] = 2;
-    b[510..512].copy_from_slice(&[85, 170]);
-    for (cluster, link) in [
-        (0, 0xffffff8u32),
-        (1, 0xfffffff),
-        (2, 0xfffffff),
-        (3, 5),
-        (5, 0xfffffff),
-    ] {
-        b[FAT + 4 * cluster..FAT + 4 * cluster + 4].copy_from_slice(&link.to_le_bytes());
-    }
+    let mut b = fat32_bytes();
     for (index, cluster) in [(0, 3u8), (1, 7)] {
         let at = HEAP + 32 * index;
         b[at..at + 11].copy_from_slice(b"\xe5ILE    BIN");

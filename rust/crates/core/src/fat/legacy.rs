@@ -90,20 +90,34 @@ pub(super) fn orphan_alias(b: &[u8]) -> bool {
         && stamp(22)
 }
 
-pub(super) fn parse(b: &[u8], lfns: &[u8], fat32: bool) -> Result<Item> {
+fn first_cluster(b: &[u8]) -> u32 {
+    le16(b, 26) as u32 | (le16(b, 20) as u32) << 16
+}
+
+pub(super) fn directory_links(header: &[u8], first: u32, parent: u32) -> bool {
+    let link = |b: &[u8], name: &[u8], cluster| {
+        &b[..11] == name && b[11] & 0xd8 == 0x10 && first_cluster(b) == cluster && le32(b, 28) == 0
+    };
+    link(header, b".          ", first) && link(&header[32..], b"..         ", parent)
+}
+
+pub(super) fn parse(b: &[u8], lfns: &[u8], format: Format, orphan: bool) -> Result<Item> {
     let deleted = b[0] == 229;
     let short: [u8; 11] = b[..11].try_into().unwrap();
     let is_dir = b[11] & 16 != 0;
     let size = le32(b, 28) as u64;
+    // A deleted FAT32 directory can retain its allocated size. Only a
+    // reachable entry can be checked against its parent during traversal.
+    let allow_residual_size = format == Format::Fat32 && deleted && !orphan;
     if b[0] == 32
         || !short.iter().all(|&x| legal(x))
         || b[11] & 0xc8 != 0
-        || (is_dir && size != 0)
-        || (!fat32 && le16(b, 20) != 0)
+        || (is_dir && size != 0 && !allow_residual_size)
+        || (format != Format::Fat32 && le16(b, 20) != 0)
     {
         return Err(Error::InvalidRecord);
     }
-    let first = le16(b, 26) as u32 | (le16(b, 20) as u32) << 16;
+    let first = first_cluster(b);
     let name = long_name(lfns, &short, deleted).or_else(|| if deleted { None } else { alias(b) });
     Ok(Item {
         first,
@@ -125,13 +139,40 @@ mod tests {
         row[..11].copy_from_slice(b"FILE    TXT");
         row[12] = 24;
         assert_eq!(
-            parse(&row, &[], false).unwrap().name.as_deref(),
+            parse(&row, &[], Format::Fat16, false)
+                .unwrap()
+                .name
+                .as_deref(),
             Some("file.txt")
         );
         row[0] = 229;
-        assert!(parse(&row, &[], false).unwrap().name.is_none());
+        assert!(
+            parse(&row, &[], Format::Fat16, false)
+                .unwrap()
+                .name
+                .is_none()
+        );
         row[2] = b'/';
-        assert!(parse(&row, &[], false).is_err());
+        assert!(parse(&row, &[], Format::Fat16, false).is_err());
+    }
+    #[test]
+    fn residual_size_requires_a_reachable_deleted_fat32_directory() {
+        let mut row = [0; 32];
+        row[..11].copy_from_slice(b"\xe5ELETE~1   ");
+        row[11] = 16;
+        row[26] = 7;
+        row[28..].copy_from_slice(&32768u32.to_le_bytes());
+        for format in [Format::Fat12, Format::Fat16, Format::Fat32] {
+            assert!(parse(&row, &[], format, true).is_err());
+            assert_eq!(
+                parse(&row, &[], format, false).is_ok(),
+                format == Format::Fat32
+            );
+        }
+        row[0] = b'D';
+        assert!(parse(&row, &[], Format::Fat32, false).is_err());
+        row[28..].fill(0);
+        assert!(parse(&row, &[], Format::Fat32, false).is_ok());
     }
     #[test]
     fn invalid_name_slots() {

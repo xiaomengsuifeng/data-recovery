@@ -417,7 +417,7 @@ impl Catalog {
                 if b[11] & 8 != 0 || &b[..11] == b".          " || &b[..11] == b"..         " {
                     continue;
                 }
-                legacy::parse(b, lfns, self.volume.part.format == Format::Fat32)
+                legacy::parse(b, lfns, self.volume.part.format, orphan)
             };
             match result {
                 Ok(mut item) => {
@@ -556,11 +556,9 @@ impl Catalog {
                 if n > 20 || b.len() < (n + 1) * 32 || b[n * 32] != 229 {
                     continue;
                 }
-                let Ok(item) = legacy::parse(
-                    &b[n * 32..],
-                    &b[..n * 32],
-                    self.volume.part.format == Format::Fat32,
-                ) else {
+                let Ok(item) =
+                    legacy::parse(&b[n * 32..], &b[..n * 32], self.volume.part.format, true)
+                else {
                     continue;
                 };
                 if n > 0 && item.name.is_none() {
@@ -664,14 +662,33 @@ impl Catalog {
             }
             let length = (self.volume.part.format == Format::Exfat).then_some(p.item.size);
             let data = (|| {
-                if length
-                    .is_some_and(|n| !n.is_multiple_of(self.volume.cluster) || n > DIRECTORY_BYTES)
+                if !p.item.size.is_multiple_of(self.volume.cluster) || p.item.size > DIRECTORY_BYTES
                 {
                     return Err(Error::InvalidRecord);
                 }
                 let chain = self
                     .volume
                     .chain(r, c, length, p.item.contiguous, p.deleted)?;
+                if self.volume.part.format == Format::Fat32 && p.item.size != 0 {
+                    // A residual size can corroborate the chain, never extend it.
+                    // A cleared directory has evidence for just its first cluster.
+                    let clusters: u64 = chain.runs.iter().map(|run| u64::from(run.count)).sum();
+                    if clusters * self.volume.cluster != p.item.size {
+                        return Err(Error::InvalidRecord);
+                    }
+                    if self.owned.overlaps(c, c + 1) {
+                        return Err(Error::Overlap);
+                    }
+                    let header = r.block(self.volume.heap, self.volume.offset(c)?, 64)?;
+                    let parent = if p.parent == self.volume.root {
+                        0
+                    } else {
+                        p.parent
+                    };
+                    if !legacy::directory_links(header, c, parent) {
+                        return Err(Error::InvalidRecord);
+                    }
+                }
                 self.owned.claim(&chain)?;
                 self.visited.extend(chain.clusters());
                 self.volume.read_chain(r, &chain, DIRECTORY_BYTES)
