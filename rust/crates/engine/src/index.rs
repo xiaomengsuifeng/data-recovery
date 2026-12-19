@@ -2,7 +2,7 @@
 use crate::{
     Candidate,
     commands::{Browse, Query, Sort, valid_id, validate_ids},
-    store::{Store, candidate, checkpoint, db},
+    store::{Store, candidate, checkpoint, db, residual_name},
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params_from_iter, types::Value as Sql};
 use serde_json::{Value, json};
@@ -114,7 +114,7 @@ impl Store {
         };
         // All fragments are fixed here, never taken from the caller.
         let sql = format!(
-            "SELECT id,original_path,size,mtime,crtime,row_no IN (SELECT row_no FROM selection)
+            "SELECT id,original_path,size,mtime,crtime,row_no IN (SELECT row_no FROM selection),raw_path
             FROM candidates {hint} {conditions} ORDER BY {key} {order}, id {order} LIMIT ?"
         );
         values.push(i64::from(query.limit + 1).into());
@@ -136,11 +136,19 @@ impl Store {
                     return Err(Error::InvalidSession);
                 }
                 bytes += path.as_ref().map_or(0, |p| p.len() * 6) + 256;
-                page.push(
-                    json!({"id":last,"original_path":path,"size":db(r.get::<_,u64>(2))?,
+                let mut row = json!({"id":last,"original_path":path,"size":db(r.get::<_,u64>(2))?,
                     "mtime":db(r.get::<_,i64>(3))?,"crtime":db(r.get::<_,i64>(4))?,
-                    "selected":db(r.get::<_,bool>(5))?}),
-                );
+                    "selected":db(r.get::<_,bool>(5))?});
+                if path.is_none() {
+                    let raw = db(r.get_ref(6))?
+                        .as_blob()
+                        .map_err(|_| Error::InvalidSession)?;
+                    if let Some(name) = residual_name(raw) {
+                        bytes += name.len() * 6;
+                        row["residual_name"] = json!(name);
+                    }
+                }
+                page.push(row);
             }
         }
         db(tx.commit())?;

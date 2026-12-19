@@ -100,7 +100,7 @@ pub(crate) trait Extraction {
     fn fragment(&self, _index: usize) -> Option<u64> {
         None
     }
-    fn describe(&self, _index: usize, _row: &mut Value) {}
+    fn describe(&self, _index: usize, _candidate: &Candidate, _row: &mut Value) {}
     fn config(&self) -> &crate::Config;
     fn method(&self) -> &'static str;
     fn warnings(&self, _index: usize) -> Vec<&'static str> {
@@ -224,7 +224,7 @@ pub(crate) fn batch(
             row["observed_path_hex"] = json!(hex(&c.raw));
             row["code_page"] = json!(scan.config().code_page);
         }
-        scan.describe(index, &mut row);
+        scan.describe(index, c, &mut row);
         let unknown = scan.progressive_length_unknown(index);
         let failure = relative
             .match_indices('/')

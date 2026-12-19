@@ -427,6 +427,14 @@ impl Catalog {
                     if joined.is_some() {
                         // Avoid duplicating the filename in both `name` and `path`.
                         item.name = None;
+                    } else if self.volume.part.format == Format::Fat32
+                        && !orphan
+                        && !item.is_dir
+                        && item.deleted
+                        && item.name.is_none()
+                    {
+                        // A partial short name must never be joined into an original path.
+                        item.name = legacy::deleted_alias_hint(b);
                     }
                     if joined.as_ref().is_some_and(|v| v.len() > 32768) {
                         return Err(Error::Limit);

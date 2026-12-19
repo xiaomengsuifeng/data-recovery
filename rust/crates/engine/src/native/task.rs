@@ -377,7 +377,7 @@ impl Extraction for Task {
         }
         None
     }
-    fn describe(&self, index: usize, row: &mut Value) {
+    fn describe(&self, index: usize, candidate: &Candidate, row: &mut Value) {
         let i = self.indices[index];
         if let Some(f) = self.carved(i) {
             row["carving"] = json!(f);
@@ -393,6 +393,15 @@ impl Extraction for Task {
             }
         } else if let Files::Ntfs(cat) = &self.catalog {
             ntfs_describe(&cat.files()[i], row)
+        } else if let Files::Fat(cat) = &self.catalog
+            && let Some(short) = &cat.files()[i].short
+            && let Ok(name) = std::str::from_utf8(&candidate.raw)
+            && name.starts_with('?')
+        {
+            // '?' is illegal in both FAT name forms. It exists only in the display hint.
+            row["observed_path_hex"] = json!("");
+            row["short_name_hex"] = json!(hex(short));
+            row["residual_name"] = json!(name);
         }
     }
     fn warnings(&self, index: usize) -> Vec<&'static str> {

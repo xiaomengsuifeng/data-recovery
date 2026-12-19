@@ -200,6 +200,17 @@ fn label(v: &Value) -> String {
         string(&v["name"]).to_owned()
     }
 }
+fn name_only(path: &str) -> bool {
+    !path.is_empty() && !path.contains(['/', '\\'])
+}
+fn location_label(v: &Value) -> &str {
+    let path = string(&v["path"]);
+    if num(&v["rank"]) == 1 && name_only(path) {
+        "原路径未知"
+    } else {
+        path
+    }
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Home,
@@ -343,7 +354,7 @@ impl App {
                         2 => bytes(v["size"].as_u64().unwrap_or(0)),
                         3 => rank(v).to_owned(),
                         4 => date(v["mtime"].as_i64().unwrap_or(0)),
-                        _ => string(&v["path"]).to_string(),
+                        _ => location_label(v).to_string(),
                     }
                 } else {
                     if i < self.count && !self.interim && self.wanted != Some(i / 100 * 100) {

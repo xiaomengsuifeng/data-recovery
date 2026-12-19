@@ -19,8 +19,8 @@ use std::{
     path::{Path, PathBuf},
 };
 use task::Task;
-// FAT32 deleted directories can change the candidate stream replayed on export.
-pub(crate) const ALGORITHM: &str = "native-image-v7";
+// FAT32 short name hints change the candidate digest replayed on export.
+pub(crate) const ALGORITHM: &str = "native-image-v8";
 pub(super) type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -62,7 +62,7 @@ struct Recipe {
     source: Config,
     stamp: String,
 }
-const NATIVE_VERSION: u32 = 7;
+const NATIVE_VERSION: u32 = 8;
 pub(crate) fn read<T: serde::de::DeserializeOwned>(
     dir: &Directory,
     name: &str,

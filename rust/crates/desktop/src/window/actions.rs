@@ -610,13 +610,18 @@ impl App {
         if self.focused == Some(n) {
             return;
         }
+        let path = location_label(r);
+        let hint = if num(&r["rank"]) == 1 && string(&r["name"]).starts_with('?') {
+            "\r\nFAT32 短名开头的 ? 表示首字节已丢失。"
+        } else {
+            ""
+        };
         let details = format!(
-            "{}\r\n\r\n{}   ·   {}\r\n{}\r\n\r\n{}\r\n\r\n候选编号\r\n{}",
+            "{}\r\n\r\n{}   ·   {}\r\n{}\r\n\r\n{path}{hint}\r\n\r\n候选编号\r\n{}",
             label(r),
             bytes(r["size"].as_u64().unwrap_or(0)),
             rank(r),
             date(r["mtime"].as_i64().unwrap_or(0)),
-            string(&r["path"]),
             string(&r["id"])
         );
         self.focused = Some(n);
@@ -841,15 +846,24 @@ impl App {
                     return;
                 }
                 let path = string(&v["path"]);
+                let residual = v["original"] == false && name_only(path);
                 let label = if v["original"] == true {
                     "完整原路径"
-                } else if path.is_empty() {
+                } else if path.is_empty() || residual {
                     "没有可用路径（原路径未知）"
                 } else {
                     "观察到的路径（原路径未知）"
                 };
+                self.set(
+                    LABEL + FULL_NAME,
+                    if residual {
+                        "残留名称"
+                    } else {
+                        "文件名称"
+                    },
+                );
                 self.set(LABEL + FULL_PATH, label);
-                self.set(FULL_PATH, path);
+                self.set(FULL_PATH, if residual { "" } else { path });
                 self.set(
                     FULL_NAME,
                     path.rsplit(['/', '\\']).next().unwrap_or_default(),
@@ -860,7 +874,7 @@ impl App {
                     false,
                 );
                 self.layout();
-                focus(self.ctrl(FULL_PATH));
+                focus(self.ctrl(if residual { FULL_NAME } else { FULL_PATH }));
                 return;
             }
             Job::Export if v["status"] == "confirmation_required" => {

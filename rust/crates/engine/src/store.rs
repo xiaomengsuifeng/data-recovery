@@ -953,10 +953,20 @@ pub(crate) fn decode_id(id: &str) -> Result<[u8; 32]> {
     Ok(out)
 }
 
+// Match the desktop's residual label without treating it as an original path.
+pub(super) fn residual_name(raw: &[u8]) -> Option<&str> {
+    std::str::from_utf8(raw)
+        .ok()?
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.contains('\0'))
+}
+
 pub fn name_key(c: &Candidate) -> String {
     c.path
         .as_deref()
         .and_then(|p| p.rsplit('/').next())
+        .or_else(|| residual_name(&c.raw))
         .unwrap_or("")
         .to_lowercase()
 }
@@ -996,6 +1006,21 @@ pub(crate) fn candidate(r: &rusqlite::Row<'_>) -> rusqlite::Result<Candidate> {
 mod tests {
     use super::*;
     use crate::{checkpoint::digest, synthetic};
+
+    #[test]
+    fn residual_search_keys_use_only_bounded_utf8_basenames() {
+        let mut c = synthetic::candidate(0);
+        c.raw = b"lost\\dir/Observed.TXT".to_vec();
+        c.path = Some("/known/Original.TXT".into());
+        assert_eq!(name_key(&c), "original.txt");
+        c.path = None;
+        assert_eq!(name_key(&c), "observed.txt");
+        assert_eq!(residual_name(b"dir\\?ILE.TXT"), Some("?ILE.TXT"));
+        for raw in [b"".as_slice(), b"dir/", b"\xff", b"a\0b", &[b'a'; 4097]] {
+            assert!(residual_name(raw).is_none());
+        }
+        assert!(residual_name(&[b'a'; 4096]).is_some());
+    }
 
     #[cfg(windows)]
     #[test]

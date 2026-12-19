@@ -64,14 +64,28 @@ fn alias(b: &[u8]) -> Option<String> {
     }
 }
 
-// In unstructured data the deletion byte alone is not a directory signature.
-// Require ASCII 8.3 padding and plausible creation and modification fields.
-pub(super) fn orphan_alias(b: &[u8]) -> bool {
+fn valid_alias_tail(b: &[u8]) -> bool {
     let field = |chars: &[u8]| {
         let n = chars.iter().take_while(|&&c| c != 32).count();
         chars[..n].iter().all(|&c| c.is_ascii_graphic() && legal(c))
             && chars[n..].iter().all(|&c| c == 32)
     };
+    b[12] & !24 == 0 && field(&b[1..8]) && field(&b[8..11])
+}
+
+pub(super) fn deleted_alias_hint(b: &[u8]) -> Option<String> {
+    if b[0] != 0xe5 || !valid_alias_tail(b) || b[1..11] == [b' '; 10] {
+        return None;
+    }
+    // Preserve the original 11 bytes. Only the display copy gets a placeholder.
+    let mut display: [u8; 13] = b[..13].try_into().unwrap();
+    display[0] = b'?';
+    alias(&display)
+}
+
+// In unstructured data the deletion byte alone is not a directory signature.
+// Require ASCII 8.3 padding and plausible creation and modification fields.
+pub(super) fn orphan_alias(b: &[u8]) -> bool {
     let stamp = |at| {
         let time = le16(b, at);
         let date = le16(b, at + 2);
@@ -81,13 +95,7 @@ pub(super) fn orphan_alias(b: &[u8]) -> bool {
             && (1..=12).contains(&((date >> 5) & 15))
             && date & 31 != 0
     };
-    b[11] & 0x30 != 0
-        && b[12] & !24 == 0
-        && b[13] < 200
-        && field(&b[1..8])
-        && field(&b[8..11])
-        && stamp(14)
-        && stamp(22)
+    b[11] & 0x30 != 0 && valid_alias_tail(b) && b[13] < 200 && stamp(14) && stamp(22)
 }
 
 fn first_cluster(b: &[u8]) -> u32 {

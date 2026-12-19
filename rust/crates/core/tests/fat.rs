@@ -67,6 +67,7 @@ fn quick_to_full_reuses_root_and_preserves_file() {
     let mut catalog = quick(&mut r).unwrap();
     assert_eq!(catalog.files().len(), 1);
     assert_eq!(catalog.files()[0].path, None);
+    assert_eq!(catalog.files()[0].name_str(), None);
     assert!(!catalog.traversal().orphan_searched);
     catalog.expand(&mut r).unwrap();
     assert_eq!(catalog.files().len(), 1);
@@ -154,6 +155,49 @@ fn fat32_bytes() -> Vec<u8> {
 
 const CHILD: usize = HEAP + 5 * 512;
 
+#[test]
+fn fat32_deleted_short_names_are_hints_only() {
+    let mut bytes = fat32_bytes();
+    for (slot, (short, flags)) in [
+        (b"\xe5HORT   TXT", 0),
+        (b"\xe5HORT   TXT", 24),
+        (b"\xe5ATA       ", 0),
+        (b"\xe5       PNG", 0),
+        (b"\xe5          ", 0),
+        (b"\xe5A B    TXT", 0),
+        (b"\xe5BC     X T", 0),
+        (b"\xe5\x81BC    TXT", 0),
+        (b"\xe5\x7fBC    TXT", 0),
+        (b"\xe5BC     TXT", 1),
+        (b"\xe5ABCDEFGXYZ", 8),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = HEAP + slot * 32;
+        bytes[at..at + 11].copy_from_slice(short);
+        bytes[at + 11] = 32;
+        bytes[at + 12] = flags;
+    }
+    let mut disk = Disk {
+        bytes,
+        reads: vec![],
+        fail: None,
+    };
+    let mut r = Reader::new(&mut disk, &|| false).unwrap();
+    let cat = quick(&mut r).unwrap();
+    let files = cat.files();
+    assert_eq!(files.len(), 11);
+    assert!(files.iter().all(|f| f.path.is_none() && f.deleted_entry));
+    assert_eq!(files[0].short.as_ref(), Some(b"\xe5HORT   TXT"));
+    assert_eq!(files[0].name_str(), Some("?HORT.TXT"));
+    assert_eq!(files[1].name_str(), Some("?hort.txt"));
+    assert_eq!(files[2].name_str(), Some("?ATA"));
+    assert_eq!(files[3].name_str(), Some("?.PNG"));
+    assert!(files[4..10].iter().all(|f| f.name_str().is_none()));
+    assert_eq!(files[10].name_str(), Some("?abcdefg.XYZ"));
+}
+
 fn deleted_folder() -> Disk {
     let mut bytes = fat32_bytes();
     // The FAT entry for cluster 7 was cleared. Its deleted parent entry
@@ -191,6 +235,7 @@ fn fat32_deleted_folder_survives_quick_and_full_scan() {
     let file = &cat.files()[0];
     assert_eq!(file.parent, 7);
     assert!(file.deleted_entry && !file.orphan && file.path.is_none());
+    assert_eq!(file.name_str(), Some("?ILE.TXT"));
     let mut bytes = vec![];
     cat.extract(&mut r, 0, |chunk| {
         bytes.extend_from_slice(chunk);

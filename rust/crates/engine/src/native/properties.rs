@@ -127,7 +127,7 @@ fn copy_wal(path: &Path, copy: &Path, with_index: bool) {
 
 #[test]
 fn reject_previous_versions_before_opening_the_image_or_creating_output() {
-    for version in [5, 6] {
+    for version in [5, 6, 7] {
         check_rejected_session(version);
     }
 }
@@ -312,6 +312,98 @@ fn read_only_archives_do_not_ignore_a_committed_log() {
         assert!(inventory(dir) == before);
         std::fs::set_permissions(&file, original).unwrap();
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn fat32_short_hints_are_searchable_but_never_export_paths() {
+    use crate::commands::{Browse, Query};
+
+    let root = std::env::temp_dir().join(format!("short-hints-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let image = root.join("volume.img");
+    let session = root.join("session");
+    let out = root.join("out");
+    // FAT32 root directory with two indistinguishable short names, one empty file.
+    let heap = (32 + 520) * 512;
+    let sectors = heap / 512 + 65536;
+    let mut bytes = vec![0u8; sectors * 512];
+    bytes[..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
+    bytes[11..17].copy_from_slice(&[0, 2, 1, 32, 0, 1]);
+    bytes[21] = 0xf8;
+    bytes[32..36].copy_from_slice(&(sectors as u32).to_le_bytes());
+    bytes[36..40].copy_from_slice(&520u32.to_le_bytes());
+    bytes[44] = 2;
+    bytes[510..512].copy_from_slice(&[85, 170]);
+    bytes[32 * 512..32 * 512 + 12].fill(255);
+    bytes[32 * 512] = 0xf8;
+    for at in [heap, heap + 32] {
+        bytes[at..at + 12].copy_from_slice(b"\xe5ILE    TXT ");
+    }
+    bytes[heap + 26] = 3;
+    bytes[heap + 28] = 3;
+    bytes[heap + 512..heap + 515].copy_from_slice(b"abc");
+    std::fs::write(&image, bytes).unwrap();
+    let options = Options {
+        image,
+        sector: 512,
+        limit: 10,
+        ..Options::default()
+    };
+    let stop = &|| false;
+    scan(&session, options, None, stop, |_| Ok(())).unwrap();
+    let mut store = Store::open(&session, false).unwrap();
+    let mut search = |text: &str| {
+        store
+            .browse(Browse::Query {
+                query: Query {
+                    contains: Some(text.into()),
+                    ..Query::default()
+                },
+            })
+            .unwrap()
+    };
+    assert_eq!(search("file.txt")["rows"], json!([]));
+    let page = search("ile.txt");
+    let rows = page["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0]["id"], rows[1]["id"]);
+    for row in rows {
+        assert!(row["original_path"].is_null());
+        assert_eq!(row["residual_name"], "?ILE.TXT");
+    }
+    let id = rows.iter().find(|r| r["size"] == 3).unwrap()["id"]
+        .as_str()
+        .unwrap();
+    drop(store);
+    recover(
+        &session,
+        &out,
+        &[id.into()],
+        false,
+        export::Options::safe(512),
+        stop,
+    )
+    .unwrap();
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(out.join("recovery.json")).unwrap()).unwrap();
+    assert_eq!(report["selected_count"], 1);
+    let file = &report["results"][0];
+    assert!(file["original_path"].is_null());
+    assert_eq!(file["path_evidence"], "unknown");
+    assert!(file["observed_path"].is_null());
+    assert_eq!(file["observed_path_hex"], "");
+    assert_eq!(file["short_name_hex"], shihui_core::hex(b"\xe5ILE    TXT"));
+    assert_eq!(file["residual_name"], "?ILE.TXT");
+    assert!(
+        file["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("short_first_byte_lost"))
+    );
+    let saved = format!("files/_unknown/{id}.bin");
+    assert_eq!(file["saved_path"], saved);
+    assert_eq!(std::fs::read(out.join(saved)).unwrap(), b"abc");
     std::fs::remove_dir_all(root).unwrap();
 }
 
