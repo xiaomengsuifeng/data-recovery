@@ -124,7 +124,7 @@ fn pick(h: HWND, folder: bool) -> Option<String> {
 impl App {
     pub(super) fn status(&mut self, t: &str, error: bool) {
         self.error = error;
-        self.set(STATUS, &format!("   {t}"));
+        self.set(STATUS, t);
         refresh(self.ctrl(STATUS));
     }
     pub(super) fn connect(&mut self) {
@@ -393,6 +393,7 @@ impl App {
         }
         if id == SEARCH && self.mode == Mode::List {
             focus(self.ctrl(SEARCH));
+            refresh(self.h);
             return;
         }
         if !self.visible.contains(&id) || unsafe { IsWindowEnabled(self.ctrl(id)) } == 0 {
@@ -619,7 +620,7 @@ impl App {
             string(&r["id"])
         );
         self.focused = Some(n);
-        self.set(PANEL, "   文件详情");
+        self.set(PANEL, "文件详情");
         self.set(DETAILS, &details);
         if self.thumbnail.take().is_some() {
             self.layout()
@@ -667,7 +668,7 @@ impl App {
             ),
             _ => format!("十六进制片段\r\n{}", string(&view["hex"])),
         };
-        self.set(PANEL, "   内容预览");
+        self.set(PANEL, "内容预览");
         self.set(
             DETAILS,
             &format!(
@@ -728,15 +729,22 @@ impl App {
         self.set(
             COUNT,
             &format!(
-                "   显示 {} / {} 项      已勾选 {} 项",
+                "显示 {} / {} 项      已勾选 {} 项",
                 self.count, self.total, self.selected
             ),
         );
-        if job != Job::Mark || self.filter.group == 5 {
+        if job != Job::Mark || self.filter.group == 5 || self.count == 0 {
             self.focused = None;
             self.thumbnail = None;
-            self.set(PANEL, "   文件详情");
-            self.set(DETAILS, "选择文件查看详情。按空格勾选，按回车预览。");
+            self.set(PANEL, "文件详情");
+            let details = if self.count > 0 {
+                "选择文件查看详情。按空格勾选，按回车预览。"
+            } else if self.selected > 0 {
+                "已勾选的文件仍会导出。\r\n\r\n按 F10 重置筛选，再用「仅已选」核对。"
+            } else {
+                "暂无可查看的文件。"
+            };
+            self.set(DETAILS, details);
             let i = if job == Job::Mark {
                 self.cursor().unwrap_or(0)
             } else {
@@ -746,7 +754,7 @@ impl App {
         }
         self.status(
             if self.count == 0 && self.total > 0 {
-                "筛选结果为空。按 F10 重置筛选，原来的勾选会保留。"
+                "筛选结果为空。可调整条件或按 F10 重置筛选。"
             } else if self.partial {
                 "搜索尚未完成，当前结果只覆盖部分范围。"
             } else if self.count == 0 {
@@ -892,7 +900,7 @@ impl App {
                 let path = string(&v["output"]);
                 self.output = Some(path.into());
                 self.thumbnail = None;
-                self.set(PANEL, "   导出报告");
+                self.set(PANEL, "导出报告");
                 let fallback = v["report_fallback"].as_str();
                 let report = fallback
                     .map(|p| format!("目标目录报告写入失败，请查看备用报告\r\n{p}"))
@@ -966,12 +974,12 @@ impl App {
                             "搜索尚未完成，仅展示前 100 项临时结果。写入会话后可预览和导出。",
                         );
                         self.set(DETAILS, "源镜像和候选仍在核对中。");
-                        self.set(PANEL, "   等待核对");
+                        self.set(PANEL, "等待核对");
                         self.layout();
                     }
                     self.count = n.min(100) as u32;
                     self.cache(&mut event.data, true);
-                    self.set(COUNT, &format!("   已发现 {n} 项，正在核对…"));
+                    self.set(COUNT, &format!("已发现 {n} 项，正在核对…"));
                 } else {
                     self.status(
                         &format!("任务进行中，已处理 {} 条记录…", event.data["records"]),
@@ -992,7 +1000,7 @@ impl App {
                 self.status(explain(e), true);
                 if job == Job::Preview {
                     self.thumbnail = None;
-                    self.set(PANEL, "   无法预览");
+                    self.set(PANEL, "无法预览");
                     self.set(DETAILS, explain(e));
                 }
                 self.layout();

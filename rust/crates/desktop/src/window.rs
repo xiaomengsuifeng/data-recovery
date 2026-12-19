@@ -3,7 +3,9 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 mod actions;
 mod layout;
+mod paint;
 use crate::bridge::{Bridge, READY};
+use paint::*;
 use serde_json::Value;
 use shihui_core::Error;
 use shihui_protocol::desktop::{Action, Filter, Selection};
@@ -88,12 +90,6 @@ const LABEL: i32 = 300;
 const PAGE: u32 = WM_APP + 2;
 const HIGHLIGHT: u32 = WM_APP + 3;
 const ACT: u32 = WM_APP + 4;
-const INK: u32 = 0x232b30;
-const TEAL: u32 = 0x007866;
-const PAPER: u32 = 0xf3f6f6;
-const NAV: u32 = 0x132126;
-const MUTED: u32 = 0x53656a;
-const WHITE: u32 = 0xffffff;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -232,9 +228,10 @@ struct App {
     mode: Mode,
     scale: i32,
     fixed: bool,
-    fonts: [HFONT; 4],
+    fonts: [HFONT; FONT_COUNT],
     controls: Vec<i32>,
     visible: Vec<i32>,
+    fields: Vec<(i32, RECT)>,
     parts: Vec<u64>,
     scope: String,
     session: PathBuf,
@@ -326,6 +323,7 @@ impl App {
             return 0;
         }
         match hdr.code {
+            NM_CUSTOMDRAW => return self.draw_list(&mut *(l as *mut NMLVCUSTOMDRAW)),
             LVN_GETDISPINFOW => {
                 let item = &mut (*(l as *mut NMLVDISPINFOW)).item;
                 if item.mask & LVIF_TEXT == 0 || item.pszText.is_null() || item.cchTextMax < 1 {
@@ -336,9 +334,9 @@ impl App {
                     match item.iSubItem {
                         0 => {
                             if v["marked"] == true {
-                                "√".to_string()
+                                "☑".to_string()
                             } else {
-                                "□".to_string()
+                                "☐".to_string()
                             }
                         }
                         1 => label(v),
@@ -407,18 +405,36 @@ impl App {
             }
             WM_ERASEBKGND => return Some(1),
             WM_PAINT => self.paint(),
+            WM_LBUTTONDOWN => {
+                let pt = POINT {
+                    x: l as i16 as i32,
+                    y: (l >> 16) as i16 as i32,
+                };
+                // The padding around each borderless native edit belongs to the parent.
+                for &(id, ref r) in &self.fields {
+                    if PtInRect(r, pt) != 0 && IsWindowEnabled(self.ctrl(id)) != 0 {
+                        focus(self.ctrl(id));
+                        refresh(self.h);
+                        break;
+                    }
+                }
+            }
             WM_DRAWITEM => {
-                self.draw_button(&*(l as *const DRAWITEMSTRUCT));
+                let item = &*(l as *const DRAWITEMSTRUCT);
+                if item.CtlID == STATUS as u32 {
+                    self.draw_status(item);
+                } else {
+                    self.draw_button(item);
+                }
                 return Some(1);
             }
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
                 let id = GetDlgCtrlID(l as HWND);
                 let dc = w as HDC;
                 let (fg, bg) = match id {
-                    STATUS if self.error => (0x9a361e, 0xffeee7),
-                    STATUS => (0x075846, 0xdff3ee),
-                    COUNT | PANEL => (TEAL, WHITE),
+                    COUNT => (TEAL, WHITE),
                     SCOPE => (MUTED, PAPER),
+                    _ if id == LABEL + DEVICE && self.mode == Mode::Home => (MUTED, WHITE),
                     _ => (INK, WHITE),
                 };
                 SetTextColor(dc, rgb(fg));
@@ -451,6 +467,7 @@ impl App {
                         }
                         self.relation();
                     }
+                    EN_SETFOCUS | EN_KILLFOCUS => refresh(self.h),
                     _ => (),
                 }
             }
